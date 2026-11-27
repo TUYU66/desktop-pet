@@ -1,4 +1,7 @@
 # Copy to data/.config.yaml; never commit the actual private configuration.
+server:
+  # Optional base URL for downloads served by Python OTA, including any proxy path prefix.
+  ota_download_base_url: ""
 LLM:
   DeepSeekChatLLM:
     api_key: ""

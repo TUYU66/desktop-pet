@@ -27,7 +27,8 @@ export const missingChatEndpoint = (error: unknown) => error instanceof ApiError
 const errorText = (error: unknown) => error instanceof Error ? error.message : '聊天记录暂时无法更新，请重试';
 const validMessages = (items: unknown): items is ChatMessage[] => Array.isArray(items) && items.every(item =>
   item && (typeof item.id === 'string' || typeof item.id === 'number') && typeof item.sessionId === 'string'
-  && (typeof item.chatType === 'string' || item.chatType === null) && typeof item.content === 'string' && typeof item.createDate === 'string');
+  && (typeof item.chatType === 'string' || item.chatType === null) && typeof item.content === 'string' && typeof item.createDate === 'string'
+  && (item.reportTime == null || typeof item.reportTime === 'string'));
 
 function pageData(value: unknown, session: string): ChatMessagePage {
   const page = value as ChatMessagePage | null;
@@ -53,7 +54,7 @@ function mergeMessages(previous: ChatMessage[], incoming: ChatMessage[]) {
   return previous.length === merged.length && previous.every((item, index) => {
     const next = merged[index];
     return String(item.id) === String(next.id) && item.content === next.content
-      && item.chatType === next.chatType && item.createDate === next.createDate;
+      && item.chatType === next.chatType && item.createDate === next.createDate && item.reportTime === next.reportTime;
   }) ? previous : merged;
 }
 

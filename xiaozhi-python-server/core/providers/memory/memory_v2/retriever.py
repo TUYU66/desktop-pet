@@ -173,6 +173,19 @@ def relevance_score(row, intent):
     return score
 
 
+def conversation_score(row, intent):
+    # An unrelated clause in the source must never surface the stored fact.
+    fields = (normalized(row["key"]), normalized(row["content"]))
+    hits = sum(any(word in field for field in fields) for word in specific_keywords(intent))
+    overlap = semantic_tokens(intent.query) & (
+        semantic_tokens(fields[0]) | semantic_tokens(fields[1])
+    )
+    named_entity = any(token.isascii() and token[0].isalpha() for token in overlap)
+    if not hits and not named_entity and len(overlap) < 2:
+        return None
+    return hits * 6 + len(overlap)
+
+
 def read_snapshot(snapshot):
     try:
         return _read_snapshot(snapshot)
@@ -223,11 +236,22 @@ def _read_snapshot(snapshot):
     return revision, tuple(rows)
 
 
-async def retrieve(store: MemoryStore, role_id, intents, limit=16, char_budget=9000) -> RecallBatch:
+async def retrieve(
+    store: MemoryStore,
+    role_id,
+    intents,
+    limit=16,
+    char_budget=9000,
+    *,
+    for_conversation=False,
+    include_closed=True,
+) -> RecallBatch:
 
     revision, records = read_snapshot(await store.snapshot(role_id))
 
-    eligible = [record for record in records if record["status"] != "invalidated"]
+    statuses = {"active", "closed"} if include_closed else {"active"}
+    eligible = [record for record in records if record["status"] in statuses]
+    score_record = conversation_score if for_conversation else relevance_score
 
     # 每个intent建立自己的“真正相关候选队列”。
     queues = []
@@ -238,7 +262,7 @@ async def retrieve(store: MemoryStore, role_id, intents, limit=16, char_budget=9
         scored = []
 
         for row in eligible:
-            score = relevance_score(row, intent)
+            score = score_record(row, intent)
 
             if score is None:
                 continue

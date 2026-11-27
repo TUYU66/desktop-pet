@@ -126,12 +126,18 @@ public class SemanticMemoryStore {
                 old=decode(record);
             }
             Map<String,Object> next;
+            Object rawMemory=op.get("memory");
+            String evidence=source;
+            if(rawMemory instanceof Map<?,?> candidate&&candidate.containsKey("source")) {
+                evidence=text(candidate.get("source"),2000);
+                if(!source.contains(evidence)) throw new IllegalArgumentException("记忆原话必须来自本轮消息");
+            }
             if("delete".equals(action)) {
                 if(!"invalidated".equals(reason)) throw new IllegalArgumentException("仅作废可删除");
-                next=new LinkedHashMap<>(old); next.put("status","invalidated"); next.put("source",source); next.put("observedAt",observed);
+                next=new LinkedHashMap<>(old); next.put("status","invalidated"); next.put("source",evidence); next.put("observedAt",observed);
             } else {
-                if(!(op.get("memory") instanceof Map<?,?> raw)) throw new IllegalArgumentException("缺少记忆");
-                next=validateMemory(raw,source,observed);
+                if(!(rawMemory instanceof Map<?,?> raw)) throw new IllegalArgumentException("缺少记忆");
+                next=validateMemory(raw,evidence,observed);
                 boolean explicit=Boolean.TRUE.equals(op.get("explicit"));
                 if("note".equals(next.get("category"))&&!explicit&&(old==null||!"explicit".equals(old.get("memoryMode")))) throw new IllegalArgumentException("备注需要主动授权");
                 next.put("memoryMode",explicit||old!=null&&"explicit".equals(old.get("memoryMode"))?"explicit":"automatic");
@@ -144,7 +150,7 @@ public class SemanticMemoryStore {
                 UserMemoryEntity duplicate=dao.selectOne(owned(owner,role).eq(UserMemoryEntity::getSlotKey,slot));
                 if(duplicate!=null&&(record==null||!duplicate.getId().equals(record.getId()))) throw new MemoryFactStore.Conflict("同主题已有当前记忆");
             }
-            if(old!=null&&Objects.equals(old.get("key"),next.get("key"))&&Objects.equals(old.get("content"),next.get("content"))&&Objects.equals(old.get("status"),next.get("status"))&&Objects.equals(old.get("category"),next.get("category"))&&Objects.equals(old.get("time"),next.get("time"))) continue;
+            if(old!=null&&Objects.equals(old.get("key"),next.get("key"))&&Objects.equals(old.get("content"),next.get("content"))&&Objects.equals(old.get("status"),next.get("status"))&&Objects.equals(old.get("category"),next.get("category"))&&Objects.equals(old.get("time"),next.get("time"))&&Objects.equals(old.get("memoryMode"),next.get("memoryMode"))) continue;
             LocalDateTime now=LocalDateTime.now();
             if(record==null) { record=new UserMemoryEntity(); record.setCreateDate(now); record.setVersion(1); }
             else record.setVersion(record.getVersion()+1);
@@ -155,7 +161,7 @@ public class SemanticMemoryStore {
             if(old==null) { if(dao.insert(record)!=1) throw new MemoryFactStore.Conflict("新增未生效"); created++; }
             else { if(dao.updateById(record)!=1) throw new MemoryFactStore.Conflict("更新未生效"); if("delete".equals(action)) deleted++; else updated++; }
             jdbc.update("INSERT INTO user_memory_history(user_id,role_id,memory_id,old_json,new_json,reason,source,turn_id,version,changed_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                owner,role,record.getId(),old==null?null:encode(old),encode(next),reason,source,turn,record.getVersion(),now);
+                owner,role,record.getId(),old==null?null:encode(old),encode(next),reason,evidence,turn,record.getVersion(),now);
         }
         Map<String,Integer> result=Map.of("created",created,"updated",updated,"deleted",deleted);
         jdbc.update("INSERT INTO user_memory_turn(user_id,role_id,turn_id,result_json,create_date) VALUES (?,?,?,?,?)",owner,role,turn,encode(result),LocalDateTime.now());

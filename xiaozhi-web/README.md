@@ -1,6 +1,6 @@
 # 桌面宠物网页
 
-React 19、TypeScript、Vite、Ant Design 和 Zustand。当前界面采用 Notion 风格；GSAP 管理页面与交互动效，React Bits ClickSpark 仅用于概览名片。
+React 19、TypeScript、Vite、Ant Design 和 Zustand。当前界面采用 Notion 风格，GSAP 和 React Bits 提供页面与交互动效。
 
 ```powershell
 npm ci
@@ -16,7 +16,7 @@ npm run dev
 - 提醒弹窗：`src/layouts/ReminderPopup.tsx`；记忆分类颜色：`src/pages/memory/memory-list.css`。
 - 第三方组件来源与许可证：`src/components/react-bits/`。
 
-聊天记录、歌词与弹窗保留原生滚动；新增桌面动效尊重减少动态效果偏好。
+聊天记录、歌词与弹窗使用原生滚动。
 `output/` 保存本地截图等验证产物，不提交。
 
 整体启动方式及固件更新说明见[项目说明](../README.md)。

@@ -311,16 +311,18 @@ class NeteaseClient:
         return dict(items=items, total=len(playlist['ids']), nextOffset=min(offset+scan, len(playlist['ids'])),
             hasMore=offset+scan < len(playlist['ids']), name=playlist['name'])
 
-    async def search(self, artist=None, title=None, offset=0, limit=30):
+    async def search(self, artist=None, title=None, offset=0, limit=30, *, query=None):
         self.require_login(); generation=self.generation
         artist = '' if artist is None else artist
         title = '' if title is None else title
         if not isinstance(artist, str) or not isinstance(title, str) or max(len(artist),len(title))>100:
             raise ValueError('歌手和歌名每项最多100字')
         artist = artist.strip(); title = title.strip()
-        if not (artist or title) or any(value and not match_text(value) for value in (artist,title)):
+        if query is not None and (not isinstance(query, str) or not match_text(query) or len(query) > 100):
+            raise ValueError('请输入 1 到 100 字的搜索关键词')
+        if query is None and (not (artist or title) or any(value and not match_text(value) for value in (artist,title))):
             raise ValueError('请至少填写歌手或歌名其中一项')
-        body = self.checked_body(await self.call('cloudsearch', keywords=' '.join(value for value in (artist,title) if value), type=1, limit=limit, offset=offset))
+        body = self.checked_body(await self.call('cloudsearch', keywords=query.strip() if query is not None else ' '.join(value for value in (artist,title) if value), type=1, limit=limit, offset=offset))
         self.current(generation)
         result = body.get('result') or {}
         raw = result.get('songs') or []

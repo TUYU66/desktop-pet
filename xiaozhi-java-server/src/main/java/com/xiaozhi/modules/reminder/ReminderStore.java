@@ -4,6 +4,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.*;
 
 @Service
@@ -12,6 +15,7 @@ public class ReminderStore {
     public static final long RETRY_MS=300_000L;
     public static final long GRACE_MS=30*60_000L;
     public static final long FINISHED_RETENTION_MS=7*24*60*60_000L;
+    private static final ZoneId GROWTH_ZONE = ZoneId.of("Asia/Shanghai");
     private final JdbcTemplate jdbc;
     public ReminderStore(JdbcTemplate jdbc) { this.jdbc=jdbc; }
     public Map<String,Object> musicSettings(long owner) {
@@ -59,9 +63,39 @@ public class ReminderStore {
         return jdbc.queryForList("SELECT mac_address AS deviceId, device_model AS name FROM device WHERE mac_address IS NOT NULL ORDER BY id LIMIT 100");
     }
     public Reminder get(long owner,String id) {
-        var rows=jdbc.query("SELECT * FROM user_reminder WHERE user_id=? AND id=? AND task_id IS NULL AND history_deleted=false",ROW,owner,id);
+        return get(owner, id, false);
+    }
+    private Reminder get(long owner, String id, boolean lock) {
+        var rows=jdbc.query("SELECT * FROM user_reminder WHERE user_id=? AND id=? AND task_id IS NULL AND history_deleted=false"
+            +(lock ? " FOR UPDATE" : ""),ROW,owner,id);
         if(rows.isEmpty()) throw new IllegalArgumentException("提醒不存在");
         return rows.get(0);
+    }
+
+    public record GrowthAward(String day, long confirmedAt) {}
+
+    private static LocalDate growthDay(long timestamp) {
+        return Instant.ofEpochMilli(timestamp).atZone(GROWTH_ZONE).toLocalDate();
+    }
+
+    public List<GrowthAward> growthAwards(long owner, LocalDate since) {
+        return jdbc.query("""
+            SELECT ring_day,confirmed_at FROM reminder_growth_day
+            WHERE user_id=? AND ring_day>=? AND confirmed_at IS NOT NULL ORDER BY ring_day
+            """, (row, index) -> new GrowthAward(row.getObject("ring_day", LocalDate.class).toString(),
+                row.getLong("confirmed_at")), owner, since);
+    }
+
+    public long spokenReminderCount(long owner) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM companion_reminder_delivery WHERE user_id=?", Long.class, owner);
+    }
+
+    private void registerFirstRing(Reminder item, long now) {
+        jdbc.update("""
+            INSERT INTO reminder_growth_day(user_id,ring_day,reminder_id,round_started_at,ring_started_at)
+            VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE user_id=user_id
+            """, item.userId(), growthDay(item.roundStartedAt()),
+            item.id(), item.roundStartedAt(), now);
     }
     public List<Reminder> list(long owner) {
         return jdbc.query("SELECT * FROM user_reminder WHERE user_id=? AND task_id IS NULL AND history_deleted=false ORDER BY CASE WHEN status IN ('completed','cancelled') THEN 2 WHEN status IN ('expired','missed') THEN 1 ELSE 0 END, due_at LIMIT 200",ROW,owner);
@@ -153,7 +187,7 @@ public class ReminderStore {
     }
     @Transactional
     public Reminder act(long owner,String id,long version,String action,long seconds,long now) {
-        var old=get(owner,id);
+        var old=get(owner,id,true);
         if(action.equals("confirm")&&old.status().equals("completed")) return old;
         if(old.version()!=version) throw new Conflict("提醒已变化，请刷新后重试");
         if(old.status().equals("dispatching")&&!Set.of("confirm","snooze").contains(action)) throw new Conflict("正在发送提醒，请稍后操作");
@@ -177,6 +211,14 @@ public class ReminderStore {
         int changed=jdbc.update("UPDATE user_reminder SET status=?,due_at=?,next_attempt_at=?,expires_at=?,scheduled_at=?,attempt_id=NULL,last_error=NULL,ack_deadline=0,round_started_at=0,delivery_count="+(action.equals("snooze")?"0":"delivery_count")+",followup_stage=0,followup_token=NULL,updated_at=?,version=version+1 WHERE id=? AND user_id=? AND version=? AND status=?",
             status,due,due,due+GRACE_MS,action.equals("snooze")?due:old.scheduledAt(),now,id,owner,version,old.status());
         if(changed!=1) throw new Conflict("提醒已变化，请刷新后重试");
+        if (action.equals("confirm") && old.status().equals("awaiting_confirmation") && old.deliveryCount() == 1
+                && old.roundStartedAt() > 0 && now >= old.roundStartedAt() && now < old.roundStartedAt() + ROUND_MS) {
+            jdbc.update("""
+                UPDATE reminder_growth_day SET confirmed_at=?
+                WHERE user_id=? AND ring_day=? AND reminder_id=? AND round_started_at=?
+                    AND ring_started_at<=? AND confirmed_at IS NULL
+                """, now, owner, growthDay(old.roundStartedAt()), id, old.roundStartedAt(), now);
+        }
         return get(owner,id);
     }
     public List<Reminder> due(long now) {
@@ -200,20 +242,31 @@ public class ReminderStore {
         return jdbc.update("UPDATE user_reminder SET status=CASE WHEN status='scheduled' THEN 'dispatching' ELSE status END,attempt_id=?,updated_at=?,version=version+1 WHERE id=? AND status IN ('scheduled','awaiting_confirmation') AND attempt_id IS NULL AND version=? AND expires_at>? AND task_id IS NULL",
             attempt,now,reminder.id(),reminder.version(),now)==1;
     }
-    /** The first visible web popup or actual hardware speech starts ONE shared round. */
+    /** A claimed device delivery starts one response window for both hardware and web. */
     @Transactional
     public Reminder start(long owner,String id,long dueAt,String attempt,long now) {
-        var item=get(owner,id);
+        var item=get(owner,id,true);
         if(item.dueAt()!=dueAt||dueAt>now) throw new Conflict("这一轮提醒已变化，请刷新");
-        if(attempt!=null&&!Objects.equals(attempt,item.attemptId())) throw new Conflict("发送轮次已变化");
-        if(!Set.of("scheduled","dispatching").contains(item.status())) return item;
-        int changed=jdbc.update("UPDATE user_reminder SET status='awaiting_confirmation',round_started_at=?,ack_deadline=?,delivery_count=delivery_count+1,last_error=NULL,version=version+1,updated_at=? WHERE user_id=? AND id=? AND due_at=? AND version=? AND status IN ('scheduled','dispatching') AND delivery_count<3 AND history_deleted=false AND task_id IS NULL",
-            now,now+ROUND_MS,now,owner,id,dueAt,item.version());
-        if(changed!=1) throw new Conflict("提醒状态已变化，请刷新");
-        return get(owner,id);
+        if(attempt==null||!attempt.equals(item.attemptId())) throw new Conflict("发送轮次已变化");
+        if(Set.of("scheduled","dispatching").contains(item.status())) {
+            int changed=jdbc.update("UPDATE user_reminder SET status='awaiting_confirmation',round_started_at=?,ack_deadline=?,delivery_count=delivery_count+1,last_error=NULL,version=version+1,updated_at=? WHERE user_id=? AND id=? AND due_at=? AND version=? AND status IN ('scheduled','dispatching') AND delivery_count<3 AND history_deleted=false AND task_id IS NULL",
+                now,now+ROUND_MS,now,owner,id,dueAt,item.version());
+            if(changed!=1) throw new Conflict("提醒状态已变化，请刷新");
+            item=get(owner,id);
+        }
+        if (item.status().equals("awaiting_confirmation") && item.deliveryCount() == 1
+                && item.roundStartedAt() > 0 && now >= item.roundStartedAt() && now < item.roundStartedAt() + ROUND_MS) {
+            registerFirstRing(item, now);
+        }
+        return item;
     }
+    @Transactional
     public void finish(Reminder reminder,String attempt,String outcome,String error,long now) {
         if(outcome.equals("sent")) {
+            jdbc.update("""
+                INSERT INTO companion_reminder_delivery(user_id,attempt_id) VALUES (?,?)
+                ON DUPLICATE KEY UPDATE attempt_id=attempt_id
+                """, reminder.userId(), attempt);
             // Updated Python calls start before audio. This fallback supports an older sender.
             try { start(reminder.userId(),reminder.id(),reminder.dueAt(),attempt,now); }
             catch(Conflict|IllegalArgumentException ignored) { return; }

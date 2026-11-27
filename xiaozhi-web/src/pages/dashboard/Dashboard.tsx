@@ -1,15 +1,20 @@
+import { serviceHistory } from '../chat/serviceReceipts';
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Alert, Button, Spin, Tag } from 'antd';
+import { Alert, Button, Spin } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
-import { Link } from 'react-router-dom';
+import { Link, useOutletContext } from 'react-router-dom';
+import StudyCard from './StudyCard';
+import MusicCard from './MusicCard';
+import ChatRoom from '../chat/ChatRoom';
 import { getBotConfig } from '../../api/user';
 import { getSessionByRole } from '../../api/chat';
 import request, { ApiError } from '../../api/request';
 import dayjs from 'dayjs';
 import './dashboard-effects.css';
 import DevicePanel from './DevicePanel';
+import GrowthDrawer from './GrowthDrawer';
 import { startPolling } from '../../utils/polling';
-import CompanionCard from '../../components/motion/CompanionCard';
+import ConversationCard from './ConversationCard';
 
 type PreviewMessage = { id: number; content: string; chatType: string; createDate: string };
 type PreviewPage = { items: unknown[]; nextBeforeCursor?: string | null; hasMoreBefore: boolean };
@@ -31,7 +36,8 @@ function visiblePreview(value: unknown): PreviewMessage | null {
     typeof chatType !== 'string' || chatType === '3' || chatType === 'tool' ||
     typeof item.content !== 'string' || !item.content.replace(/^🔔 /, '').trim() ||
     typeof item.createDate !== 'string' || !dayjs(item.createDate).isValid()) return null;
-  return { id: item.id, content: item.content, chatType, createDate: item.createDate };
+  const row = { id: item.id, content: item.content, chatType, createDate: item.createDate };
+  return row;
 }
 
 async function recentPreview(sessionId: string, current: () => boolean, signal: AbortSignal): Promise<PreviewMessage[] | null> {
@@ -60,11 +66,11 @@ async function recentPreview(sessionId: string, current: () => boolean, signal: 
       const message = visiblePreview(item);
       if (message && !messages.has(message.id)) messages.set(message.id, message);
     }
-    if (messages.size >= previewCount || !page.hasMoreBefore) {
-      return [...messages.values()]
-        .sort((a, b) => dayjs(b.createDate).valueOf() - dayjs(a.createDate).valueOf() || b.id - a.id)
-        .slice(0, previewCount);
-    }
+    const ordered = [...messages.values()].sort((a, b) =>
+      dayjs(a.createDate).valueOf() - dayjs(b.createDate).valueOf() || a.id - b.id);
+    const { hidden } = serviceHistory(ordered);
+    const visible = ordered.filter(row => !hidden.has(String(row.id)));
+    if (visible.length > previewCount || !page.hasMoreBefore) return visible.slice(-previewCount).reverse();
     const cursor = page.nextBeforeCursor;
     if (typeof cursor !== 'string' || !cursor || cursors.has(cursor)) throw new Error('聊天分页游标未推进，请刷新核实。');
     cursors.add(cursor);
@@ -74,6 +80,9 @@ async function recentPreview(sessionId: string, current: () => boolean, signal: 
 }
 
 export default function Dashboard() {
+  const { mode } = useOutletContext<{ mode: string }>();
+  const [growthOpen, setGrowthOpen] = useState(false);
+  const [topicPickerRequest, setTopicPickerRequest] = useState(0);
   const [role, setRole] = useState<Record<string, string>>({});
   const [messages, setMessages] = useState<PreviewMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -121,12 +130,13 @@ export default function Dashboard() {
       if (!Array.isArray(roles) || roles.some(r => !r || typeof r !== 'object')) throw new Error('角色配置格式错误');
       const currentRole = roles.find((r: { id: string }) => r.id === config.activeRole) || roles[0] || config;
       const name = typeof currentRole.name === 'string' && currentRole.name.trim() ? currentRole.name.trim() : '桌面宠物';
+      setRole({ ...currentRole, name });
+      if (mode !== 'standard') return;
       const session = await getSessionByRole(currentRole.id || config.activeRole || 'default', name, abort.signal);
       if (!isCurrent()) return;
       if (typeof session.data?.sessionId !== 'string' || !session.data.sessionId.trim()) throw new Error('无法读取当前对话');
       const records = await recentPreview(session.data.sessionId, isCurrent, abort.signal);
       if (!isCurrent() || records === null) return;
-      setRole({ ...currentRole, name });
       setMessages(records);
       setChatError('');
     } catch (error) {
@@ -150,7 +160,7 @@ export default function Dashboard() {
       }
     }
     return statusSucceeded && previewSucceeded;
-  }, []);
+  }, [mode]);
 
   useEffect(() => {
     mounted.current = true;
@@ -177,16 +187,13 @@ export default function Dashboard() {
   return <div className="overview page-width companion-overview">
     <div className="page-heading"><div><h1>桌面宠物</h1></div><div className="overview-actions"><Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => void load(true)}>刷新</Button></div></div>
     {error && <Alert type="warning" showIcon title="设备状态暂时无法更新" description="连接状态可能不是最新状态，聊天记录独立加载。" />}
-    <CompanionCard>
-      <div className="companion-copy">
-        <Tag color={online ? 'success' : 'default'}>{online === null ? '连接状态待确认' : online ? '设备已连接' : '设备未连接'}</Tag>
-        <h2>和{role.name || '小兰'}的一天</h2>
-        <p>说说今天的小事，或者一起安排接下来的日常。</p>
-        <div className="companion-links"><Link className="primary-link" to="/chat">开始对话</Link><Link className="secondary-link" to="/memory">看看我们的记忆</Link></div>
-      </div>
-      <div className="companion-portrait" aria-hidden="true"><span className="companion-doodle doodle-message">聊聊今天</span><span className="companion-doodle doodle-music">♪</span><span className="companion-spark">✳</span><div className="companion-face"><i /><i /><span /></div><span className="companion-caption">你的桌面伙伴</span></div>
-    </CompanionCard>
-    <DevicePanel />
-    <section className="surface recent-conversations"><div className="section-heading"><h2>最近对话</h2><Link to="/chat">查看全部记录</Link></div>{chatError && <Alert type="warning" showIcon title="聊天记录更新失败" description={`${chatError}${messages.length ? ' 下方保留上次读取的预览，尚未更新。' : ' 暂时无法确认当前聊天记录。'}`} />}{messages.length ? <div className="recent-message-list">{messages.map(m => <article className="recent-message" key={m.id}><span className="preview-speaker">{m.chatType === '1' || m.chatType === 'user' ? '我' : role.name || '桌面宠物'}</span><p className="preview-message">{m.content.replace(/^🔔 /, '')}</p><time dateTime={m.createDate}>{dayjs(m.createDate).format('M月D日 HH:mm')}</time></article>)}</div> : <p className="empty-copy">{chatError ? '暂时无法读取聊天记录。' : `还没有对话记录。和${role.name || '桌面宠物'}聊几句后，再来这里回看。`}</p>}</section>
+    {mode === 'study' ? <StudyCard name={role.name || '小兰'} onGrowth={() => setGrowthOpen(true)} />
+      : mode === 'music' ? <MusicCard name={role.name || '小兰'} onGrowth={() => setGrowthOpen(true)} />
+      : <ConversationCard chat={mode === 'chat'} name={role.name || '小兰'} online={online} onGrowth={() => setGrowthOpen(true)} onChooseTopic={() => setTopicPickerRequest(n => n + 1)} />}
+    <GrowthDrawer open={growthOpen} onClose={() => setGrowthOpen(false)} />
+    {mode === 'study' && <MusicCard study name={role.name || '小兰'} onGrowth={() => setGrowthOpen(true)} />}
+    {mode === 'chat' && <div className="overview-chat"><ChatRoom compact topicPickerRequest={topicPickerRequest} /></div>}
+    {mode === 'standard' && <><DevicePanel />
+    <section className="surface recent-conversations"><div className="section-heading"><h2>最近对话</h2><Link to="/chat">查看全部记录</Link></div>{chatError && <Alert type="warning" showIcon title="聊天记录更新失败" description={`${chatError}${messages.length ? ' 下方保留上次读取的预览，尚未更新。' : ' 暂时无法确认当前聊天记录。'}`} />}{messages.length ? <div className="recent-message-list">{messages.map(m => <article className="recent-message" key={m.id}><span className="preview-speaker">{m.chatType === '1' || m.chatType === 'user' ? '我' : role.name || '桌面宠物'}</span><p className="preview-message">{m.content.replace(/^🔔 /, '')}</p><time dateTime={m.createDate}>{dayjs(m.createDate).format('M月D日 HH:mm')}</time></article>)}</div> : <p className="empty-copy">{chatError ? '暂时无法读取聊天记录。' : `还没有对话记录。和${role.name || '桌面宠物'}聊几句后，再来这里回看。`}</p>}</section></>}
   </div>;
 }

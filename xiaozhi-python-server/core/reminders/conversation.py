@@ -18,9 +18,29 @@ def removed_todo_request(text):
     return bool(re.search(r'待办|(?:添加|新增|创建|记下|安排|修改|查询|查看|完成|标记|恢复|删除|取消|有哪些|有什么).{0,10}任务|任务(?:清单|列表)',text)) and not re.search(r'提醒我|叫我',text)
 
 
+def alarm_as_reminder(text):
+    if '闹钟' not in text:
+        return None
+    from core.reminders.batch import temporal_answer
+    phrase = text.strip(' ，,。！!？?').removesuffix('吧')
+    for short, date in (('明早', '明天早上'), ('今晚', '今天晚上')):
+        phrase = phrase.replace(short, date)
+    match = re.fullmatch(r'(.*?)(?:设(?:置|定)?|定|订|加|创建|安排)(?:一个|个|一只)?(.*?)闹钟(.*)', phrase)
+    if not match:
+        return None
+    before = re.sub(r'(?:请|帮我|给我|麻烦你?)', '', match[1]).strip(' ，,')
+    after = re.split(r'提醒我|叫我', match[3], maxsplit=1)
+    title = after[1].strip() if len(after) > 1 else ''
+    time_source = ' '.join((before, match[2].removesuffix('的'), after[0].strip(' ，,到在'))).strip()
+    if not temporal_answer(time_source):
+        return None
+    return (time_source + '，' if time_source else '') + '提醒我' + (title or '闹钟')
+
+
 def relevant(text):
     from core.reminders.reply import all_ack
     if all_ack(text): return True
+    if alarm_as_reminder(text): return True
     if re.search(r'如果|假如|举个例子|比如说|不要创建|别创建|不要设置|别设置',text): return False
     if removed_todo_request(text): return True
     from core.reminders.edits import edit_request
@@ -29,9 +49,40 @@ def relevant(text):
     return bool(re.search(r'提醒|日程|周期计划|今天.{0,8}安排|明天.{0,8}安排|叫我|收到|知道了|关掉吧|好了',text))
 
 
+def scoped_request(conn, text):
+    """Allow reminder operations and scoped follow-ups during study."""
+    from core.reminders.batch import MARKER, outside_quotes, temporal_answer
+    from core.reminders.edits import edit_request
+    from core.reminders.reply import all_ack, reply_candidate
+    from core.reminders.routing import ATTRS, CANCEL, RETRY, fields, read_query, write_blocked
+
+    masked = outside_quotes(text)
+    if alarm_as_reminder(text) or read_query(text) or edit_request(text) or all_ack(text):
+        return True
+    if re.search(r'如果|假如|比如|举例|引用|他说|她说', masked):
+        return False
+    if not write_blocked(masked) and re.match(r'^(?:请|帮我|给我|麻烦你?|把|先)*(?:取消|暂停|恢复|关闭|关掉|不用)\S*(?:提醒|日程|周期计划)', masked):
+        return True
+    marker = MARKER.search(masked)
+    if marker and not write_blocked(masked):
+        lead = re.sub(r'^(?:(?:请|帮我|给我|麻烦你?|记得|我想设置(?:一个)?提醒)[，,\s]*)+', '', masked[:marker.start()])
+        lead = lead.replace('明早', '明天早上').replace('今晚', '今天晚上')
+        if temporal_answer(lead):
+            return True
+    short = text.strip(' 。！!，,')
+    if short in ('收到', '知道了', '已经收到', '我知道了', '已收到', '确认收到', '收到提醒了'):
+        return True
+    if reply_candidate(conn, text) and re.fullmatch(r'(?:刚才的?|这|那)?(?:一条|条)?(?:提醒)?(?:收到了?|我?知道了|看到了|听到了|记住了|明白了)', short):
+        return True
+    now = time.monotonic()
+    has_draft = any((draft := getattr(conn, attr, None)) and draft.get('expires', 0) > now
+                    and draft.get('session') == getattr(conn, 'session_id', None) for attr in ATTRS)
+    return bool((has_draft or expects_reply(conn)) and (short in CANCEL or short in RETRY or fields(short)))
+
+
 async def respond(conn,text):
     from core.reminders.routing import route
-    return await route(conn,text,_respond)
+    return await route(conn,alarm_as_reminder(text) or text,_respond)
 
 
 async def _respond(conn,text):
@@ -235,8 +286,9 @@ async def _respond(conn,text):
             current=result['current']
             remember(conn,'item' if body['recurrence']=='once' else 'plan',dict(id=result['id'],title=current.get('title',title)))
             from core.conversation.feedback import creation_feedback
+            conn.schedule_write_receipt = current['status'] in ('scheduled', 'active')
             return creation_feedback(result, body, now, checking=bool(pending and pending.get('body')),
-                                     include_seconds='秒' in combined)
+                                     include_seconds='秒' in combined, conn=conn)
         plan_scope=action.startswith('plan_') or bool(re.search(r'整个|周期|以后都|每天|每周',original))
         candidates=snapshot['plans'] if plan_scope else snapshot['items']
         candidates=[x for x in candidates if x['status'] not in ('cancelled','completed')
@@ -285,15 +337,17 @@ async def _respond(conn,text):
                 raise ValueError('提醒状态回执未确认')
         conn.schedule_pending=None
         conn.schedule_operation_complete=True
+        conn.schedule_write_receipt=True
         conn.reminder_response_until=0
         if plan_scope:
             state = {'plan_pause': '好，后面的提醒先暂停。', 'plan_resume': '好，后面的提醒恢复啦。',
                      'plan_cancel': '好，以后不再按这个周期提醒。'}.get(body['action'], '好，后面的周期提醒改好了。')
             return state + '已经安排好的这一次还在，想取消也可以单独告诉我。'
         if action=='confirm':
+            from core.conversation.personality import voice_line
             from core.device.face import send_face
             await send_face(conn,'reminder_ack')
-            return '好，这条提醒记为收到了。'
+            return voice_line(conn, 'reminder.confirmed', '好，这条提醒记为收到了。')
         if action=='cancel': return '好，这次就不提醒了。'
         return f"好，改到{date_text(result['dueAt'])}再提醒你。"
     except reminder_client.OperationRejected as exc:
@@ -351,6 +405,7 @@ def handle_sync(conn,text):
     if not isinstance(text,str) or not (relevant(text) or getattr(conn,'schedule_pending',None) or getattr(conn,'schedule_batch_pending',None) or getattr(conn,'schedule_edit_pending',None) or getattr(conn,'schedule_control_pending',None) or getattr(conn,'schedule_invitation',None) or candidate(text) or expects_reply(conn) or reply_candidate(conn,text)): return False
     import asyncio
     from core.providers.tts.dto.dto import TTSMessageDTO,SentenceType,ContentType
+    conn.schedule_write_receipt = False
     future=asyncio.run_coroutine_threadsafe(respond(conn,text),conn.loop)
     from core.conversation.cancellation import wait_chat_future, ChatTurnCancelled, chat_cancelled
     generation = getattr(conn, 'input_generation', 0)
@@ -363,6 +418,9 @@ def handle_sync(conn,text):
         return True
     if answer is None: return False
     conn.sentence_id=str(uuid.uuid4().hex)
+    if getattr(conn, "schedule_write_receipt", False) and "草稿待处理" not in answer:
+        from core.reporting.chat_reports import service_feedback
+        service_feedback(conn, conn.sentence_id, text)
     conn.task_followup_sentence = conn.sentence_id
     from core.conversation.requests import bind_sentence
     bind_sentence(conn)

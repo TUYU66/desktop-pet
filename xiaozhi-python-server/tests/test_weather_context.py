@@ -20,7 +20,7 @@ class WeatherContextTests(unittest.TestCase):
     def test_legacy_city_cache_cannot_be_used_as_current_weather(self):
         manager = object.__new__(PromptManager)
         manager.config = {'plugins': {'get_weather': {'default_location': '厦门'}}}
-        manager.CacheType = SimpleNamespace(WEATHER='weather', LOCATION='location', DEVICE_PROMPT='prompt')
+        manager.CacheType = SimpleNamespace(WEATHER='weather', LOCATION='location')
         manager.cache_manager = Mock()
         manager.cache_manager.get.side_effect = lambda kind, key: '2026-10-05：白天 小雨，夜间 晴' if (kind, key) == ('weather', '厦门') else None
         manager.logger = Mock()

@@ -1,10 +1,12 @@
+import { serviceHistory } from './serviceReceipts';
+import { useModeTheme } from '../../store/modeTheme';
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import PageDoodle from '../../components/PageDoodle';
 import { createPortal } from 'react-dom';
 import type { KeyboardEvent } from 'react';
 import { Alert, App, Button, DatePicker, Input, Modal, Space, Spin, Tag } from 'antd';
 import { CloseOutlined, DeleteOutlined, ReloadOutlined, RobotOutlined, SendOutlined, SettingOutlined, WifiOutlined } from '@ant-design/icons';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import dayjs from 'dayjs';
 import { deleteSession, getSessionByRole } from '../../api/chat';
 import { getBotConfig } from '../../api/user';
@@ -23,16 +25,17 @@ interface RoleItem { id: string; name?: string }
 interface Conversation { session: string | null; name: string; userAvatar: string; botAvatar: string }
 const errorText = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
 
-export default function ChatRoom() {
+export default function ChatRoom({ compact = false, topicPickerRequest = 0 }: { compact?: boolean; topicPickerRequest?: number }) {
   const { message } = App.useApp();
   const [headerTarget, setHeaderTarget] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
+    if (compact) return;
     const desktop = window.matchMedia('(min-width: 761px)');
     const syncHeader = () => setHeaderTarget(desktop.matches ? document.getElementById('chat-header-slot') : null);
     syncHeader();
     desktop.addEventListener('change', syncHeader);
     return () => desktop.removeEventListener('change', syncHeader);
-  }, []);
+  }, [compact]);
   const [conversation, setConversation] = useState<Conversation>({ session: null, name: '桌面宠物', userAvatar: '', botAvatar: '' });
   const [configError, setConfigError] = useState('');
   const [configLoading, setConfigLoading] = useState(false);
@@ -43,7 +46,8 @@ export default function ChatRoom() {
   const [selectedDate, setSelectedDate] = useState('');
   const [mode, setMode] = useState<HistoryMode>('paged');
   const [revision, setRevision] = useState(0);
-  const [inputText, setInputText] = useState('');
+  const location = useLocation();
+  const [inputText, setInputText] = useState<string>(() => typeof location.state?.opening === 'string' ? location.state.opening : '');
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [unread, setUnread] = useState(false);
@@ -68,6 +72,17 @@ export default function ChatRoom() {
   const dates = useChatDates(conversation.session, mode, revision, history.items, history.ready);
   const submission = useChatSubmission(wakeWord);
   const activeRequest = submission.record?.session === conversation.session ? submission.record : null;
+  const topic = useModeTheme(state => state.topic);
+  const chatSince = useModeTheme(state => state.chatSince);
+  const [choosing, setChoosing] = useState(false);
+  const [customTopic, setCustomTopic] = useState('');
+  const lastPickerRequest = useRef(topicPickerRequest);
+  useEffect(() => {
+    if (lastPickerRequest.current === topicPickerRequest) return;
+    lastPickerRequest.current = topicPickerRequest;
+    setChoosing(true);
+    document.getElementById('overview-chat-topic')?.scrollIntoView({ block: 'center' });
+  }, [topicPickerRequest]);
   const posting = !!submission.record?.posting;
   const blocked = posting || submissionBlocks(submission.record, conversation.session);
   const sendBlocked = posting || submissionBlocks(submission.record, conversation.session, inputText, wakeWord);
@@ -182,8 +197,11 @@ export default function ChatRoom() {
   }, []);
 
   const dateSet = useMemo(() => new Set(dates.dates), [dates.dates]);
-  const visibleMessages = useMemo(() => history.items.filter(item => item.chatType !== '3'
-    && (!selectedDate || chatDate(item.createDate) === selectedDate)), [history.items, selectedDate]);
+  const { receipts, hidden } = useMemo(() => serviceHistory(history.items), [history.items]);
+  const visibleMessages = useMemo(() => history.items.filter(item => !hidden.has(String(item.id))
+    && (!compact || (chatSince !== null && chatTime(item.reportTime || item.createDate) >= chatSince
+      && !((item.chatType === '1' || item.chatType === 'user') && item.content.startsWith('聊天主题：'))))
+    && (!selectedDate || chatDate(item.createDate) === selectedDate)), [history.items, hidden, selectedDate, compact, chatSince]);
 
   useEffect(() => {
     if (selectedDate && dates.ready && !dateSet.has(selectedDate)) {
@@ -242,6 +260,16 @@ export default function ChatRoom() {
       void history.refreshNew();
     });
   };
+  const chooseTopic = async (value: string) => {
+    const title = value.trim();
+    if (!title || title === topic?.title || !conversation.session || blocked) return;
+    await submission.submit('聊天主题：' + title, deviceId, conversation.session, () => {
+      setCustomTopic('');
+      setChoosing(false); followMessages.current = true;
+      void useModeTheme.getState().refresh(new AbortController().signal).catch(() => {});
+      void history.refreshNew();
+    });
+  };
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault(); void handleSend();
@@ -293,11 +321,11 @@ export default function ChatRoom() {
         <ChatAvatar value={user ? conversation.userAvatar : conversation.botAvatar} robot={!user} />
         <div className='message-body'><div className='message-meta'><span>{user ? '我' : conversation.name}</span>
           <time dateTime={Number.isFinite(chatTime(item.createDate)) ? new Date(chatTime(item.createDate)).toISOString() : undefined}>{chatTimeLabel(item.createDate)}</time></div>
-          <div className='message-bubble'>{item.content.replace(/^🔔 /, '')}</div>
+          <div className='message-bubble'>{user && receipts.has(String(item.id)) && <span className="service-received" role="img" aria-label="服务已反馈" title="服务已反馈">✓</span>}{item.content.replace(/^🔔 /, '')}</div>
         </div>
       </article>
     </Fragment>;
-  }), [visibleMessages, conversation.name, conversation.userAvatar, conversation.botAvatar]);
+  }), [visibleMessages, receipts, conversation.name, conversation.userAvatar, conversation.botAvatar]);
 
   const chatHeading = <div className='chat-heading'><ChatAvatar value={conversation.botAvatar} robot size={36} />
         <div className='chat-persona'><h2 title={conversation.name}>{conversation.name}</h2></div>
@@ -307,8 +335,26 @@ export default function ChatRoom() {
       </div>;
   return <>{headerTarget && createPortal(chatHeading, headerTarget)}<div className={`chat-workspace qq-chat single-chat${headerTarget ? ' has-integrated-header' : ''}`}>
     <section className='chat-panel'>
-      {!headerTarget && chatHeading}
-      <div className='chat-date-toolbar'>
+      {!headerTarget && !compact && chatHeading}
+      {compact && <div id="overview-chat-topic" className="mini-chat-heading">
+        <div className="section-heading"><h2>{topic?.title || '聊天主题'}</h2>
+        {topic && <Button type="link" onClick={() => setChoosing(!choosing)}>换个话题</Button>}</div>
+        {(!topic || choosing) && <>
+          <Space wrap>{['今天的小事','游戏与冒险','旅行见闻','音乐分享','电影与书','美食发现'].map(title =>
+          <Button key={title} disabled={!conversation.session || blocked || posting || title === topic?.title} onClick={() => void chooseTopic(title)}>{title}</Button>)}</Space>
+          <div className="custom-chat-topic">
+            <Input aria-label="自定义话题" placeholder="输入自定义话题"
+              value={customTopic} maxLength={60} disabled={blocked}
+              onChange={event => setCustomTopic(event.target.value)}
+              onPressEnter={event => {
+                if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) void chooseTopic(customTopic);
+              }} />
+            <Button type="primary" disabled={!conversation.session || blocked || !customTopic.trim() || customTopic.trim() === topic?.title}
+              onClick={() => void chooseTopic(customTopic)}>开始聊</Button>
+          </div>
+        </>}
+      </div>}
+      {!compact && <div className='chat-date-toolbar'>
         <DatePicker className='chat-date-picker' aria-label='按北京时间查询聊天记录' inputReadOnly allowClear format='YYYY-MM-DD'
           value={selectedDate ? dayjs(selectedDate) : null} placeholder='全部日期'
           defaultPickerValue={dayjs(selectedDate || dates.dates.at(-1) || chatDate(new Date().toISOString()))}
@@ -322,7 +368,7 @@ export default function ChatRoom() {
           <Button size='small' className='chat-clear-button' type='text' icon={<DeleteOutlined />} onClick={handleDelete}
             title={selectedDate ? '删除当天记录' : '清空全部记录'} aria-label={selectedDate ? '删除当天记录' : '清空全部记录'}
             disabled={!conversation.session || !history.ready || blocked || deleting} loading={deleting}><span className='chat-action-label'>{selectedDate ? '删除当天记录' : '清空全部记录'}</span></Button></Space>
-      </div>
+      </div>}
       <div className='chat-feedback'>
         {submission.interrupted?.session === conversation.session && <Alert type='warning'
           title='上一条操作结果请核实'
@@ -346,7 +392,7 @@ export default function ChatRoom() {
           followMessages.current = element.scrollHeight - element.scrollTop - element.clientHeight < 90;
           if (followMessages.current) setUnread(false);
         } }}>
-        {history.hasMoreBefore && <div className='chat-load-older'><Button size='small' onClick={() => void loadOlder()} loading={history.loadingOlder}>加载更早的记录</Button></div>}
+        {!compact && history.hasMoreBefore && <div className='chat-load-older'><Button size='small' onClick={() => void loadOlder()} loading={history.loadingOlder}>加载更早的记录</Button></div>}
         {history.loading && !history.ready ? <div className='chat-stream-loading'><Spin /></div> : !visibleMessages.length ?
           <div className='chat-empty'><RobotOutlined /><h3>{history.error || !conversation.session ? '聊天记录待核实'
             : selectedDate ? '这一天没有聊天记录' : '有什么想和' + conversation.name + '聊聊的？'}</h3>

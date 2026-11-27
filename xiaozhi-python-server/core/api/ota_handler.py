@@ -4,10 +4,11 @@ import os
 import re
 import glob
 from typing import Dict, List, Tuple
+from urllib.parse import quote, urlsplit
 from aiohttp import web
 
 from core.transport.auth import AuthManager
-from core.utils.util import get_local_ip, get_vision_url
+from core.utils.util import get_local_ip
 from core.api.base_handler import BaseHandler
 
 TAG = __name__
@@ -226,19 +227,18 @@ class OTAHandler(BaseHandler):
                     if _is_higher_version(ver, device_version):
                         # build download url (only allow download via our download endpoint)
                         chosen_version = ver
-                        # Use get_vision_url to get the base URL and replace the path
-                        vision_url = get_vision_url(self.config)
-                        # Replace the path from "/mcp/vision/explain" to "/xiaozhi/ota/download/{fname}"
-                        chosen_url = vision_url.replace(
-                            "/mcp/vision/explain", f"/xiaozhi/ota/download/{fname}"
-                        )
+                        base_url = (server_config.get("ota_download_base_url") or f"http://{local_ip}:{http_port}").strip()
+                        parts = urlsplit(base_url)
+                        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None or parts.query or parts.fragment:
+                            raise ValueError("server.ota_download_base_url 必须是有效的 HTTP 或 HTTPS 基础地址")
+                        chosen_url = f"{base_url.rstrip('/')}/xiaozhi/ota/download/{quote(fname, safe='')}"
                         break
 
                 if chosen_url:
                     return_json["firmware"]["version"] = chosen_version
                     return_json["firmware"]["url"] = chosen_url
                     self.logger.bind(tag=TAG).info(
-                        f"为设备 {device_id} 下发固件 {chosen_version} [如果地址前缀有误，请检查配置文件中的server.vision_explain]-> {chosen_url} "
+                        f"为设备 {device_id} 下发固件 {chosen_version}: {chosen_url}"
                     )
                 else:
                     self.logger.bind(tag=TAG).info(

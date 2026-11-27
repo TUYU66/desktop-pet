@@ -95,13 +95,17 @@ async def confirm_group(conn, device, selected, *, action='confirm', trigger_at=
     if not unknown:
         if current():
             conn.schedule_operation_complete=True
+            conn.schedule_write_receipt = True
             conn.reminder_response_until=0
             conn.reminder_reply_context=None
             conn.schedule_pending=None
         amount={1:'这条',2:'这两条',3:'这三条',4:'这四条'}.get(len(confirmed),f'这{len(confirmed)}条')
         if action=='snooze':
             return f'好，{amount}提醒都重新安排好了。' if trigger_at is not None else f'好，{amount}提醒都延后五分钟。'
-        return f'好，{amount}提醒都记为收到了。' if len(confirmed)>1 else '好，这条提醒记为收到了。'
+        if len(confirmed) > 1:
+            return f'好，{amount}提醒都记为收到了。'
+        from core.conversation.personality import voice_line
+        return voice_line(conn, 'reminder.confirmed', '好，这条提醒记为收到了。')
     def titles(rows):
         return '、'.join('“'+x['title'][:36]+'”' for x in rows[:4])+('等提醒' if len(rows)>4 else '')
     prefix=titles(confirmed)+('已经记为收到了；' if action=='confirm' else '已经重新安排好了；') if confirmed else ''

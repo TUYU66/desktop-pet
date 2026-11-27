@@ -26,4 +26,8 @@
     <include file="db/changelog/v1.9.5_reminder_45_seconds.xml"/>
     <include file="db/changelog/v1.9.6_reminder_deadline_indexes.xml"/>
     <include file="db/changelog/v1.9.7_single_account.xml"/>
+    <include file="db/changelog/v1.9.8_pet_setup.xml"/>
+    <include file="db/changelog/v1.9.9_reminder_growth.xml"/>
+    <include file="db/changelog/v1.9.10_chat_report_precision.xml"/>
+    <include file="db/changelog/v1.9.11_companion_experience.xml"/>
 </databaseChangeLog>

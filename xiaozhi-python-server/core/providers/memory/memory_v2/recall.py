@@ -7,6 +7,14 @@ from .models import RetrievalIntent
 from .retriever import read_snapshot, retrieve
 
 
+_HISTORICAL_QUERY = re.compile(
+    r"曾经|以前|之前|过去|原来|当时|以往|从前|最早|改过|变过|取消过|完成过"
+)
+_QUERY_PREFIX = re.compile(
+    r"^(?:曾经|以前|之前|过去|原来|当时|以往|从前|最早|聊聊|说说|去过|去(?!年))+(?=.)"
+)
+
+
 def query_keywords(query):
     """只为读取补充词法检索线索，不解释写入意图或绑定目标。
 
@@ -15,14 +23,17 @@ def query_keywords(query):
     """
     chunks = re.split(
         r"(?:请问|告诉我|还记得|记得|多少|几个|几只|什么|怎么样|如何|有没有|是不是)"
-        r"|[我你他她它的了呢吗啊呀有是都在几只个这那，。？！、\s]+",
+        r"|[我你他她它的了呢吗啊呀有是都在几只个这那，。？！、《》“”「」,!?：:\s]+",
         query or "",
     )
-    return tuple(dict.fromkeys(part.strip() for part in chunks if part.strip()))[:16]
+    return tuple(
+        dict.fromkeys(_QUERY_PREFIX.sub("", part.strip()) for part in chunks if part.strip())
+    )[:16]
 
 
 async def recall(store, role_id, query, list_all=False):
 
+    historical = not list_all and bool(_HISTORICAL_QUERY.search(query or ""))
     if list_all:
 
         _, rows = read_snapshot(await store.snapshot(role_id))
@@ -33,7 +44,9 @@ async def recall(store, role_id, query, list_all=False):
             store,
             role_id,
             (RetrievalIntent(query_keywords(query), query or "用户长期记忆"),),
-            limit=12,
+            limit=12 if historical else 4,
+            for_conversation=True,
+            include_closed=historical,
         )
 
         rows = batch.records
@@ -63,7 +76,7 @@ async def recall(store, role_id, query, list_all=False):
         return True
 
     histories = {}
-    if not list_all:
+    if historical:
         slots = asyncio.Semaphore(4)
 
         async def read_history(row):
@@ -79,7 +92,7 @@ async def recall(store, role_id, query, list_all=False):
         ):
             break
 
-        if not list_all:
+        if historical:
 
             history = histories[row["id"]]
 

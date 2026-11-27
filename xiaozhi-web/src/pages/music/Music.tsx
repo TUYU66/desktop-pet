@@ -1,6 +1,8 @@
+import { studyExitNotice, useModeTheme } from '../../store/modeTheme';
+import MusicCard from '../dashboard/MusicCard';
 import PageDoodle from '../../components/PageDoodle';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, App, Avatar, Button, Empty, Input, Popconfirm, Progress, Select, Space, Spin, Upload } from 'antd';
+import { Alert, App, Avatar, Button, Empty, Input, Modal, Popconfirm, Progress, Select, Space, Spin, Upload } from 'antd';
 import { UploadOutlined, PlayCircleOutlined, DeleteOutlined, ReloadOutlined, CustomerServiceOutlined } from '@ant-design/icons';
 import request from '../../api/request';
 import './music.css';
@@ -14,16 +16,41 @@ import { startPolling } from '../../utils/polling';
 
 type Track = { id: string; name: string; title: string; artist: string; size: number; album?: string; cover?: string; neteaseId?: string };
 type Device = { id: string; name?: string; status: Status };
+const playbackActions = new Set(['play', 'resume', 'next', 'previous']);
 
 export default function Music() {
-  const { message } = App.useApp();
+  const study = useModeTheme(state => state.mode.value === 'study');
+  const { modal, message } = App.useApp();
+  const switching = useModeTheme(state => state.saving);
+  if (!study) return <MusicLibrary />;
+  return <div className="music-page">
+    <header className="music-heading"><h1>专注纯音乐</h1>
+      <Button loading={switching} onClick={async () => {
+        try {
+          await useModeTheme.getState().selectMode('music', async prompt => await modal.confirm({
+            title: prompt ?? '离开专注模式，切换到音乐模式？', content: studyExitNotice,
+            okText: '确认切换', cancelText: '留在专注模式',
+          }));
+        } catch { message.error('模式切换失败，请重试'); }
+      }}>切换到音乐模式</Button>
+    </header>
+    <MusicCard study expanded name="小兰" />
+  </div>;
+}
+
+function MusicLibrary() {
+  const { modal, message } = App.useApp();
+  const switching = useModeTheme(state => state.saving);
+  const [pendingPlay, setPendingPlay] = useState<(() => Promise<void>) | null>(null);
+  const confirming = useRef(false);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
   const [deviceId, setDeviceId] = useState('');
   const [search, setSearch] = useState('');
   const [librarySource, setLibrarySource] = useState<Source>('netease');
-  const [busy, setBusy] = useState(false);
-  const [busySource, setBusySource] = useState<Source | null>(null);
+  const [pendingControl, setPendingControl] = useState<{ source: Source; preparing: boolean } | null>(null);
+  const busy = !!pendingControl;
+  const busySource = pendingControl?.source ?? null;
   const [deleting, setDeleting] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -122,25 +149,46 @@ export default function Music() {
   const localState = state?.players?.local || (activeSource !== 'netease' ? state : undefined);
   const filteredTracks = tracks.filter(track => [track.name, track.title, track.artist, track.album].filter(Boolean).join(' ').toLowerCase().includes(search.toLowerCase()));
   const onlineState = state?.players?.netease || (activeSource === 'netease' ? state : undefined);
-  const control = async (action: string, source: Source, trackId?: string, volume?: number, mode?: PlaybackMode, position?: number) => {
+  const requestPlayback = async (play: () => Promise<void>) => {
+    if (useModeTheme.getState().mode.value === 'music') await play();
+    else setPendingPlay(() => play);
+  };
+  const confirmPlayback = async () => {
+    if (!pendingPlay || confirming.current || useModeTheme.getState().saving) return;
+    confirming.current = true;
+    try {
+      if (useModeTheme.getState().mode.value !== 'music') await useModeTheme.getState().selectMode('music', async prompt => await modal.confirm({
+        title: prompt ?? '离开专注模式，切换到音乐模式？', content: studyExitNotice, okText: '确认切换', cancelText: '留在专注模式',
+      }));
+      if (!mounted.current) return;
+      if (useModeTheme.getState().mode.value !== 'music') { setPendingPlay(null); return; }
+      setPendingPlay(null);
+      await pendingPlay();
+    } catch (e) {
+      if (mounted.current) message.error(e instanceof Error ? e.message : '切换音乐模式失败');
+    } finally { confirming.current = false; }
+  };
+  const sendControl = async (action: string, source: Source, trackId?: string, volume?: number, mode?: PlaybackMode, position?: number) => {
     const operation = ++operationRevision.current;
     controlRevision.current += 1;
-    setBusy(true); setBusySource(source);
+    setPendingControl({ source, preparing: playbackActions.has(action) });
     try {
       const result = await request.post('/music/control', { action, source, trackId, deviceId, volume, mode, position }, { timeout: 70000 }) as unknown as { data: Status };
       if (mounted.current && operation === operationRevision.current) setDevices(old => old.map(d => d.id === deviceId ? { ...d, status: result.data } : d));
     }
     catch (e) { if (mounted.current && operation === operationRevision.current) message.error(e instanceof Error ? e.message : '播放操作失败'); }
-    finally { if (operation === operationRevision.current) { controlRevision.current += 1; if (mounted.current) { setBusy(false); setBusySource(null); } } }
+    finally { if (operation === operationRevision.current) { controlRevision.current += 1; if (mounted.current) setPendingControl(null); } }
   };
+  const control = (...args: Parameters<typeof sendControl>) => playbackActions.has(args[0])
+    ? requestPlayback(() => sendControl(...args)) : sendControl(...args);
   const onlinePlay = async (trackId: string, playlistId?: string) => {
     const operation = ++operationRevision.current;
-    controlRevision.current++; setBusy(true); setBusySource('netease');
+    controlRevision.current++; setPendingControl({ source: 'netease', preparing: true });
     try {
       const result = await neteaseApi.play(deviceId, trackId, playlistId);
       if (mounted.current && operation === operationRevision.current) setDevices(old => old.map(d => d.id === deviceId ? { ...d, status: result } : d));
     } catch (e) { if (mounted.current && operation === operationRevision.current) message.error(e instanceof Error ? e.message : '网易云播放失败'); }
-    finally { if (operation === operationRevision.current) { controlRevision.current++; if (mounted.current) { setBusy(false); setBusySource(null); } } }
+    finally { if (operation === operationRevision.current) { controlRevision.current++; if (mounted.current) setPendingControl(null); } }
   };
   const accountChanged = useCallback(() => { controlRevision.current++; void refreshStatus(); }, [refreshStatus]);
   const remove = async (id: string) => {
@@ -151,6 +199,7 @@ export default function Music() {
   };
   const playerSource = currentPlayerSource(state, librarySource, busySource);
   const playerState = activeSource === playerSource ? state : playerSource === 'local' ? localState : onlineState;
+  const preparing = pendingControl?.source === playerSource && pendingControl.preparing;
   const localLibrary = <>
     <div className="music-local-library"><div className="music-toolbar"><span>{tracks.length} 首 · MP3</span><Space wrap><Input.Search aria-label="搜索音乐" placeholder="搜索歌名或歌手" allowClear value={search} onChange={e => setSearch(e.target.value)} style={{ width: 220 }} />
       <Upload accept=".mp3,audio/mpeg" showUploadList={false} disabled={uploading || !!deleting} beforeUpload={file => { if (!file.name.toLowerCase().endsWith('.mp3') || file.size > 32 * 1024 * 1024) { message.error('请选择不超过 32 MB 的 MP3 文件'); return Upload.LIST_IGNORE; } return true; }} customRequest={async ({ file, onSuccess, onError }) => {
@@ -165,15 +214,22 @@ export default function Music() {
     </div>
   </>;
   return <div className="music-page">
+    <Modal open={!!pendingPlay} title="切换到音乐模式播放？"
+      okText="切换并播放" cancelText="继续浏览" confirmLoading={switching}
+      onOk={confirmPlayback} onCancel={() => { if (!confirming.current) setPendingPlay(null); }}>
+      <p>切换后，小兰会开始播放你刚选的音乐。</p>
+    </Modal>
     <header className="music-heading"><div><h1>音乐空间<PageDoodle kind="music" /></h1></div><Button icon={<ReloadOutlined />} onClick={() => void refresh()}>刷新</Button></header>
     {(error || libraryError) && <Alert type="warning" showIcon message={error || libraryError} />}
     {devices.length > 1 && <Select aria-label="播放设备" disabled={busy} value={deviceId || undefined} placeholder="选择在线设备"
       options={devices.map(d => ({ value: d.id, label: d.name?.trim() || `桌面宠物 · ${d.id}` }))} onChange={setDeviceId} />}
-    <NeteaseMusic deviceId={deviceId} state={onlineState} busy={busy} play={onlinePlay}
+    <NeteaseMusic deviceId={deviceId} state={onlineState} busy={busy} play={(id, playlist) => requestPlayback(() => onlinePlay(id, playlist))}
       librarySource={librarySource} onLibrarySourceChange={setLibrarySource} localLibrary={localLibrary}
       renderPlayer={(accountLoading, loggedIn) => <PlayerControls key={`${deviceId}:${playerSource}`} source={playerSource} state={playerState}
+        connectionUnknown={loading || !!error || !!libraryError}
         deviceId={deviceId} busy={busy || (playerSource === 'netease' && (accountLoading || !loggedIn))}
-        canCancel={busySource === playerSource || (!busy && playerSource === 'netease')}
+        preparing={preparing}
+        canCancel={preparing || (!busy && playerSource === 'netease')}
         canStart={playerSource === 'local' && !!tracks.length} control={control} />}
       onAccountChanged={accountChanged} onDownloaded={refresh}
       downloadedIds={tracks.map(track => track.neteaseId || '').filter(Boolean)} />

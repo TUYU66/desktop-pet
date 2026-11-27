@@ -59,7 +59,19 @@ def opus_to_wav(conn: ReportContext, opus_data):
     return None
 
 
-def enqueue_tts_report(conn: ReportContext, text, opus_data):
+def service_feedback(conn, sentence=None, user_text=None):
+    """Keep a spoken service acknowledgement out of the transcript."""
+    if sentence and sentence not in getattr(conn, "service_sentences", ()):
+        recent = getattr(conn, "service_sentences", ())
+        conn.service_sentences = (*recent[-31:], sentence)
+    origin = getattr(conn, "last_reported_input", None)
+    if user_text and origin and user_text == origin[0] and getattr(conn, "report_enabled", False):
+        conn.report_queue.put((4, str(origin[1]), None, int(time.time() * 1000)))
+
+
+def enqueue_tts_report(conn: ReportContext, text, opus_data, sentence_id=None):
+    if sentence_id and sentence_id in getattr(conn, "service_sentences", ()):
+        return
     text = normalize_spoken_text(text)
     if not conn.report_enabled or not conn.report_tts_enable:
         return
@@ -138,13 +150,24 @@ def enqueue_asr_report(conn: ReportContext, text, opus_data):
     """
     try:
         # 使用连接对象的队列，传入文本和二进制数据而非文件路径
+        previous = getattr(conn, "last_reported_input", ("", 0))
+        stamp = max(int(time.time() * 1000), previous[1] + 1)
+        input_text = text
+        if isinstance(text, str) and text.startswith("{"):
+            try:
+                envelope = json.loads(text)
+                if isinstance(envelope.get("content"), str):
+                    input_text = envelope["content"]
+            except (ValueError, AttributeError):
+                pass
+        conn.last_reported_input = (input_text, stamp)
         if conn.chat_history_conf == 2:
-            conn.report_queue.put((1, text, opus_data, int(time.time() * 1000)))
+            conn.report_queue.put((1, text, opus_data, stamp))
             conn.logger.bind(tag=TAG).debug(
                 f"ASR数据已加入上报队列: {conn.device_id}, 音频大小: {len(opus_data)} "
             )
         else:
-            conn.report_queue.put((1, text, None, int(time.time() * 1000)))
+            conn.report_queue.put((1, text, None, stamp))
             conn.logger.bind(tag=TAG).debug(f"ASR数据已加入上报队列: {conn.device_id}, 不上报音频")
     except Exception as e:
         conn.logger.bind(tag=TAG).debug(f"加入ASR上报队列失败: {text}, {e}")
@@ -190,7 +213,13 @@ def process_report(conn, type, text, audio_data, report_time):
     try:
         import httpx
 
-        session_id = get_report_session_id(conn)
+        if type == 4:
+            saved = getattr(conn, "reported_user_rows", {}).get(int(text))
+            if not saved:
+                return
+            session_id, text = saved
+        else:
+            session_id = get_report_session_id(conn)
         url = "http://localhost:8000/xiaozhi/api/chat/report"
         payload = {
             "sessionId": session_id,
@@ -205,6 +234,14 @@ def process_report(conn, type, text, audio_data, report_time):
             headers={"Service-Key": os.environ.get("XIAOZHI_PYTHON_SERVICE_KEY", "")},
             timeout=10,
         )
+        if type == 1 and resp.status_code == 200:
+            row_id = resp.json().get("data")
+            if isinstance(row_id, (str, int)) and str(row_id).isdigit():
+                rows = getattr(conn, "reported_user_rows", {})
+                rows[report_time] = (session_id, str(row_id))
+                if len(rows) > 128:
+                    rows.pop(next(iter(rows)))
+                conn.reported_user_rows = rows
         if resp.status_code != 200:
             conn.logger.bind(tag=TAG).error(f"上报失败: HTTP {resp.status_code}")
     except Exception as e:

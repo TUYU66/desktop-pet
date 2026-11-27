@@ -9,7 +9,7 @@ import httpx
 from aioconsole import ainput
 from config.config_loader import load_config, load_remote_config, _save_persistent_data
 from config.logger import setup_logging
-from core.utils.util import get_local_ip, validate_mcp_endpoint
+from core.utils.util import get_local_ip
 from core.transport.http_server import SimpleHttpServer
 from core.transport.websocket_server import WebSocketServer
 from core.utils.util import check_ffmpeg_installed
@@ -72,7 +72,7 @@ async def main():
     except Exception:
         logger.bind(tag=TAG).warning("拉取远程配置失败，使用本地配置启动")
 
-    # auth_key用于jwt认证，比如视觉分析接口的jwt认证、ota接口的token生成与websocket认证
+    # OTA 签发的设备令牌用于 WebSocket 认证。
     auth_key = config["server"].get("auth_key", "")
     if not auth_key or len(auth_key) == 0 or "你" in auth_key:
         auth_key = str(uuid.uuid4().hex)
@@ -101,23 +101,6 @@ async def main():
         get_local_ip(),
         port,
     )
-    logger.bind(tag=TAG).info(
-        "视觉分析接口是\thttp://{}:{}/mcp/vision/explain",
-        get_local_ip(),
-        port,
-    )
-    mcp_endpoint = config.get("mcp_endpoint", None)
-    if mcp_endpoint is not None and "你" not in mcp_endpoint:
-        # 校验MCP接入点格式
-        if validate_mcp_endpoint(mcp_endpoint):
-            logger.bind(tag=TAG).info("mcp接入点是\t{}", mcp_endpoint)
-            # 将mcp计入点地址转成调用点
-            mcp_endpoint = mcp_endpoint.replace("/mcp/", "/call/")
-            config["mcp_endpoint"] = mcp_endpoint
-        else:
-            logger.bind(tag=TAG).error("mcp接入点不符合规范")
-            config["mcp_endpoint"] = "你的接入点 websocket地址"
-
     # 获取WebSocket配置，使用安全的默认值
     websocket_port = 8001
     server_config = config.get("server", {})

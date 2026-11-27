@@ -217,6 +217,7 @@ async def handle(conn, text):
                 index+1, result['id'], entry['body']['triggerAt'])
         conn.schedule_batch_pending = None
         conn.schedule_operation_complete = True
+        conn.schedule_write_receipt = True
         last = entries[-1]
         remember(conn, 'item' if last['body']['recurrence'] == 'once' else 'plan',
                  dict(id=last['receipt']['id'],title=last['receipt']['current'].get('title',last['title'])))

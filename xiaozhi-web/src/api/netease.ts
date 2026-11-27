@@ -14,8 +14,8 @@ export const neteaseApi = {
   check: (token: string, signal?: AbortSignal) => read<{ state: 'waiting' | 'confirming' | 'authorized' | 'expired'; account?: Account }>('qr', { token }, signal),
   logout: async () => (await request.delete('/music/netease/account', { timeout: 70000 }) as unknown as Envelope<Account>).data,
   playlists: (offset = 0) => read<Page<Playlist>>('playlists', { offset }),
-  songs: (playlistId: string, offset = 0, query = '') => read<Page<OnlineTrack>>('songs', { playlistId, offset, query }),
-  search: (artist: string, title: string, offset = 0) => read<Page<OnlineTrack>>('search', { artist, title, offset }),
+  songs: (playlistId: string, offset = 0, query = '', signal?: AbortSignal) => read<Page<OnlineTrack>>('songs', { playlistId, offset, query }, signal),
+  search: (query: string, offset = 0) => read<Page<OnlineTrack>>('search', { query, offset }),
   play: async (deviceId: string, trackId: string, playlistId?: string) =>
     (await request.post('/music/netease/play', { deviceId, trackId, playlistId }, { timeout: 70000 }) as unknown as Envelope<Status>).data,
   lyrics: (trackId: string) => read<Lyrics>('lyrics', { trackId }),

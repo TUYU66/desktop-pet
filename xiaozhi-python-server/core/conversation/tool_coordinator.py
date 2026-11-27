@@ -6,7 +6,7 @@ import re
 import uuid
 from typing import Any, Mapping, Protocol
 from core.conversation.cancellation import chat_cancelled, wait_chat_future
-from core.device.chassis_intent import TURN_TOOL_NAMES
+from core.device.chassis_intent import CHASSIS_TOOL_NAMES, TURN_TOOL_NAMES
 from core.reporting.chat_reports import enqueue_tool_report
 from core.utils.dialogue import Message
 from core.providers.tts.dto.dto import ContentType
@@ -40,6 +40,14 @@ def handle_tool_results(session: ToolSession, tool_results, depth, streamed_text
             return
         if result.action in [Action.RESPONSE, Action.NOTFOUND, Action.ERROR]:
             text = result.response if result.response else result.result
+            from core.conversation.feedback import ServiceReceipt
+
+            if isinstance(text, ServiceReceipt) and len(tool_results) == 1 and not streamed_text:
+                from core.reporting.chat_reports import service_feedback
+
+                service_feedback(
+                    session, session.sentence_id, getattr(session, "latest_user_text", None)
+                )
             if streamed_text and text in streamed_text:
                 session.logger.bind(tag=TAG).debug(
                     f"Skipping duplicate TTS for tool {tool_call_data.get('name', 'unknown')}, already streamed"
@@ -188,7 +196,7 @@ def merge_tool_calls(tool_calls_list, tools_call):
             target["arguments"] += tool_call.function.arguments
 
 
-def dispatch_tool_calls(session: ToolSession, tool_calls):
+def dispatch_tool_calls(session: ToolSession, tool_calls, *, allow_chassis=True, blocked_tools=()):
     """Validate the entire batch before dispatch; never replay an uncertain action."""
     prepared = []
     identities = set()
@@ -203,6 +211,12 @@ def dispatch_tool_calls(session: ToolSession, tool_calls):
             ):
                 rejection = "这次操作缺少必要的名称或编号，我没有执行。"
                 raise ValueError("Incomplete tool identity")
+            if not allow_chassis and call["name"] in CHASSIS_TOOL_NAMES:
+                rejection = "这句话没有明确要求设备执行动作，我没有动。"
+                raise ValueError("Chassis action must use the direct command path")
+            if call["name"] in blocked_tools:
+                rejection = "这次查询没有执行。"
+                raise ValueError("Lookup must use the conversation router")
             if call["id"] in identities:
                 rejection = "这批操作的编号重复，我没有执行其中任何一项。"
                 raise ValueError("Duplicate tool identity")

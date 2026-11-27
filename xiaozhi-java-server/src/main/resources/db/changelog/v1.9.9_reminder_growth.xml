@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.25.xsd">
+    <changeSet id="1.9.9-reminder-growth" author="xiaozhi">
+        <createTable tableName="reminder_growth_day">
+            <column name="user_id" type="BIGINT"><constraints nullable="false"/></column>
+            <column name="ring_day" type="DATE"><constraints nullable="false"/></column>
+            <column name="reminder_id" type="VARCHAR(64)"><constraints nullable="false"/></column>
+            <column name="round_started_at" type="BIGINT"><constraints nullable="false"/></column>
+            <column name="ring_started_at" type="BIGINT"><constraints nullable="false"/></column>
+            <column name="confirmed_at" type="BIGINT"/>
+        </createTable>
+        <addPrimaryKey tableName="reminder_growth_day" columnNames="user_id,ring_day" constraintName="pk_reminder_growth_day"/>
+    </changeSet>
+</databaseChangeLog>

@@ -65,7 +65,19 @@ async def resume_vad_detection(conn: "ConnectionHandler"):
     conn.just_woken_up = False
 
 
-async def startToChat(conn: "ConnectionHandler", text, display_text=None):
+async def startToChat(conn: "ConnectionHandler", text, display_text=None, *, automatic=False):
+    from core.conversation.growth import user_dialogue
+    from core.conversation.workspace_mode import wake_word
+    from core.utils.util import remove_punctuation_and_length
+    _, normalized = remove_punctuation_and_length(text)
+    token = user_dialogue.set(bool(normalized) and display_text is None and not automatic and not wake_word(conn, text))
+    try:
+        return await _route_chat(conn, text, display_text)
+    finally:
+        user_dialogue.reset(token)
+
+
+async def _route_chat(conn, text, display_text):
     # 检查输入是否是JSON格式（包含说话人信息）
     speaker_name = None
     actual_text = text
@@ -105,6 +117,25 @@ async def startToChat(conn: "ConnectionHandler", text, display_text=None):
         return
     if stop_speaking_requested(actual_text):
         await handleAbortMessage(conn)
+        from core.reporting.chat_reports import service_feedback
+        service_feedback(conn, user_text=actual_text)
+        return
+
+    from core.conversation.workspace_mode import route_input, current_mode
+    mode_reply = await route_input(conn, actual_text)
+    if mode_reply:
+        from core.music.conversation import say
+        if conn.client_is_speaking:
+            await handleAbortMessage(conn)
+        from core.conversation.workspace_mode import ServiceReceipt
+        if isinstance(mode_reply, ServiceReceipt):
+            from uuid import uuid4
+            from core.reporting.chat_reports import service_feedback
+            sentence = str(uuid4())
+            service_feedback(conn, sentence, actual_text)
+            await say(conn, mode_reply, sentence_id=sentence)
+        else:
+            await say(conn, mode_reply)
         return
 
     # 如果当日的输出字数大于限定的字数
@@ -126,16 +157,17 @@ async def startToChat(conn: "ConnectionHandler", text, display_text=None):
 
     # 首先进行意图分析，使用实际文本内容
     from core.reminders.conversation import relevant, expects_reply
-    from core.conversation.standby import exit_requested
-    intent_handled = False if exit_requested(actual_text) or relevant(actual_text) or getattr(conn, 'schedule_pending', None) or getattr(conn, 'schedule_batch_pending', None) or getattr(conn, 'schedule_edit_pending', None) or getattr(conn, 'schedule_control_pending', None) or expects_reply(conn) else await handle_user_intent(conn, actual_text)
-
-    if intent_handled:
+    from core.reminders.routing import ATTRS
+    domain_routed = (current_mode(conn) == 'study' or exit_requested(actual_text) or relevant(actual_text)
+                     or expects_reply(conn) or any(getattr(conn, attr, None) for attr in ATTRS))
+    if not domain_routed and await handle_user_intent(conn, actual_text):
         # 如果意图已被处理，不再进行聊天
         return
 
     # 意图未被处理，继续常规聊天流程，使用实际文本内容
     # 准备开始新会话
-    conn.executor.submit(conn.chat, actual_text, generation=getattr(conn, 'input_generation', 0))
+    from contextvars import copy_context
+    conn.executor.submit(copy_context().run, conn.chat, actual_text, generation=getattr(conn, 'input_generation', 0))
 
 
 async def no_voice_close_connect(conn: "ConnectionHandler", have_voice):
@@ -168,7 +200,7 @@ async def no_voice_close_connect(conn: "ConnectionHandler", have_voice):
             prompt = end_prompt.get("prompt")
             if not prompt:
                 prompt = "请你以```时间过得真快```未来头，用富有感情、依依不舍的话来结束这场对话吧。！"
-            await startToChat(conn, prompt)
+            await startToChat(conn, prompt, automatic=True)
 
 
 async def max_out_size(conn: "ConnectionHandler"):

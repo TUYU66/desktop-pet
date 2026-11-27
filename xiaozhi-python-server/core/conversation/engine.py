@@ -13,6 +13,7 @@ from core.providers.tts.dto.dto import ContentType, TTSMessageDTO, SentenceType
 from core.utils.util import get_system_error_response
 from core.utils import textUtils
 from core.device.chassis_intent import (
+    CHASSIS_TOOL_NAMES,
     classify_direct_chassis_request,
     parse_chassis_music_request,
     classify_chassis_sequence,
@@ -175,19 +176,55 @@ class ConversationEngine:
             return False
         turn_started = time.monotonic()
         from core.music.conversation import split_music_request
+        from core.conversation.workspace_mode import current_mode, without_wake_prefix
 
-        music_request = split_music_request(query) if depth == 0 else None
+        input_mode = current_mode(self)
+        study_mode = input_mode == "study"
+        unrestricted = depth == 0 and not study_mode
+        music_request = split_music_request(query) if unrestricted else None
         action_query = music_request[1] if music_request else query
+        reminder_followup = None
         if depth == 0:
             from core.conversation.standby import queue_exit_reply
 
             if queue_exit_reply(self, query):
                 return True
             self.task_followup_sentence = None
-            from core.reminders.conversation import handle_sync
+            from core.reminders.conversation import handle_sync, scoped_request
 
-            if handle_sync(self, action_query):
+            reminder_query = action_query
+            if study_mode and isinstance(action_query, str):
+                reminder_query = without_wake_prefix(self, action_query)
+            reminder_allowed = not study_mode or (
+                isinstance(reminder_query, str) and scoped_request(self, reminder_query)
+            )
+            if input_mode in ("standard", "chat") and isinstance(reminder_query, str):
+                from core.reminders.invitation import decline_with_followup
+
+                reminder_followup = decline_with_followup(
+                    self, without_wake_prefix(self, reminder_query)
+                )
+                if reminder_followup:
+                    reminder_query = reminder_followup
+            if reminder_allowed and handle_sync(self, reminder_query):
                 return True
+        if study_mode:
+            if depth > 0:
+                return False
+            from core.conversation.feedback import say
+            from core.conversation.personality import voice_line
+            from core.conversation.requests import bind_sentence
+            from core.conversation.workspace_mode import STUDY_FOCUS_PROMPT
+
+            self.sentence_id = uuid.uuid4().hex
+            bind_sentence(self)
+            reply = voice_line(self, "study.scope", STUDY_FOCUS_PROMPT)
+            wait_chat_future(
+                asyncio.run_coroutine_threadsafe(
+                    say(self, reply, sentence_id=self.sentence_id, count_turn=False), self.loop
+                )
+            )
+            return True
         current_sentence_id = None
 
         if query is not None:
@@ -202,7 +239,7 @@ class ConversationEngine:
             bind_sentence(self)
             self.pending_chassis_action = None
             self.latest_user_text = query if isinstance(query, str) else ""
-            self.dialogue.put(Message(role="user", content=query))
+            self.dialogue.put(Message(role="user", content=query, lookup_text=reminder_followup))
             self.tts.tts_text_queue.put(
                 TTSMessageDTO(
                     sentence_id=current_sentence_id,
@@ -213,15 +250,20 @@ class ConversationEngine:
         else:
             current_sentence_id = self.sentence_id
 
-        chassis_music_request = parse_chassis_music_request(action_query) if depth == 0 else None
+        motion_query = (
+            without_wake_prefix(self, action_query)
+            if isinstance(action_query, str)
+            else action_query
+        )
+        chassis_music_request = parse_chassis_music_request(motion_query) if unrestricted else None
         chassis_music_action = chassis_music_request[0] if chassis_music_request else None
-        chassis_sequence = classify_chassis_sequence(action_query) if depth == 0 else None
+        chassis_sequence = classify_chassis_sequence(motion_query) if unrestricted else None
         if chassis_sequence:
             self.logger.bind(tag=TAG).info(f"双动作识别成功: {' -> '.join(chassis_sequence)}")
         direct_chassis_action = (
             (chassis_sequence[0] if chassis_sequence else None)
             or chassis_music_action
-            or (classify_direct_chassis_request(action_query) if depth == 0 else None)
+            or (classify_direct_chassis_request(motion_query) if unrestricted else None)
         )
 
         MAX_DEPTH = 5
@@ -249,29 +291,9 @@ class ConversationEngine:
             # An immediate chassis command can arrive before MCP initialization
             # and the paginated tools/list exchange have both completed.
             chassis_query = direct_chassis_action is not None or (
-                depth == 0
+                unrestricted
                 and isinstance(query, str)
-                and any(
-                    word in query
-                    for word in (
-                        "起立",
-                        "站起来",
-                        "起身",
-                        "坐下",
-                        "坐下来",
-                        "躺下",
-                        "靠下",
-                        "后靠",
-                        "休息",
-                        "左转",
-                        "右转",
-                        "向后转",
-                        "掉头",
-                        "转身",
-                        "电量",
-                        "电压",
-                    )
-                )
+                and any(word in query for word in ("电量", "电压"))
             )
             if chassis_query:
                 deadline = time.monotonic() + 8.0
@@ -290,6 +312,10 @@ class ConversationEngine:
                     self.logger.bind(tag=TAG).warning("等待 8 秒后设备 MCP 工具仍未就绪")
             # Per-request snapshot: never append transient tools to the registry cache.
             functions = copy.deepcopy(self.func_handler.get_functions())
+            if functions is not None:
+                functions = [
+                    tool for tool in functions if tool["function"]["name"] not in CHASSIS_TOOL_NAMES
+                ]
             if functions is not None and depth == 0:
                 direct_name = DIRECT_ANSWER_TOOL["function"]["name"]
                 if not any(
@@ -337,6 +363,11 @@ class ConversationEngine:
                     action=Action.ERROR, response="我现在没法动，稍后再试好吗？"
                 )
             self.logger.bind(tag=TAG).info(f"明确身体动作意图: {direct_chassis_action}")
+            if self.pending_chassis_action is not None:
+                from core.reporting.chat_reports import service_feedback
+
+                service_feedback(self, current_sentence_id)
+                self.pending_chassis_action["receipt_input"] = query
             if chassis_sequence and self.pending_chassis_action is not None:
                 self.pending_chassis_action["next_action"] = chassis_sequence[1]
                 labels = {
@@ -376,34 +407,8 @@ class ConversationEngine:
             self._schedule_memory_save()
             return True
 
-        if depth == 0 and self.intent_type == "function_call" and hasattr(self, "func_handler"):
-            from core.news.followup import detail_search_query
-
-            news_query = detail_search_query(self, query)
-            if news_query and any(
-                tool.get("function", {}).get("name") == "web_search" for tool in (functions or [])
-            ):
-                self.logger.bind(tag=TAG).info("热榜条目追问：先执行 Tavily 联网查证")
-                tool_call = {
-                    "id": uuid.uuid4().hex,
-                    "name": "web_search",
-                    "arguments": json.dumps({"query": news_query}, ensure_ascii=False),
-                }
-                results = dispatch_tool_calls(self, [tool_call])
-                if results is None:
-                    return False
-                handle_tool_results(self, results, depth=0)
-                self.tts.tts_text_queue.put(
-                    TTSMessageDTO(
-                        sentence_id=current_sentence_id,
-                        sentence_type=SentenceType.LAST,
-                        content_type=ContentType.ACTION,
-                    )
-                )
-                self._schedule_memory_save()
-                return True
-
         response_message = []
+        allow_fallback_search = False
 
         try:
             memory_str = None
@@ -449,17 +454,88 @@ class ConversationEngine:
                 self.logger.bind(tag=TAG).info(
                     f"chat_timing memory_prepare_ms={int((time.monotonic()-turn_started)*1000)}"
                 )
-            # 记忆列表由已提交快照构造，仍走原有 TTS/历史上报链路。
-            recall_answer = saved_memory_recall_answer(query, memory_str) if depth == 0 else None
+            from core.web_search.service import (
+                LOOKUP_MODES,
+                LOOKUP_TOOL_NAMES,
+                mode_key,
+                searched_this_turn,
+            )
+
+            workspace = getattr(getattr(self, "server", None), "workspace_mode", None)
+            mode = mode_key(self)[0]
+
+            # A saved-memory recall can be answered directly from the snapshot.
+            recall_answer = (
+                saved_memory_recall_answer(reminder_followup or query, memory_str)
+                if depth == 0
+                else None
+            )
             if memory_feedback and not getattr(self.memory, "uses_memory_v2", False):
-                # Non-V2 providers may supply their own already-rendered receipt.
-                # Production never imports the retired extraction implementation.
                 recall_answer = memory_feedback
+
+            evidence_context = ""
+            if mode in LOOKUP_MODES and recall_answer is None:
+                from core.web_search.chat import prepare_lookup, reply_context, run_lookup
+
+                if depth == 0:
+                    prepared = prepare_lookup(self, memory_str)
+                    if self.client_abort or chat_cancelled():
+                        return False
+                    result = wait_chat_future(
+                        asyncio.run_coroutine_threadsafe(run_lookup(self, prepared), self.loop)
+                    )
+                    if result["status"] == "superseded" or self.client_abort or chat_cancelled():
+                        return False
+                    evidence_context = reply_context(result)
+                    allow_fallback_search = bool(
+                        result.get("allow_fallback")
+                        and functions
+                        and any(tool["function"]["name"] == "web_search" for tool in functions)
+                    )
+                    if allow_fallback_search:
+                        evidence_context += (
+                            " 当前公开事实有明确对象、需要核实且现有资料不足时，先调用一次 web_search，再回复。"
+                            "只提交公开对象和待核实的事实。平台榜单、天气和设备操作按各自流程处理。"
+                            "问候、情绪分享或对象尚不明确时，直接接话或澄清。"
+                            "需要搜索时直接调用工具，等结果回来再说。"
+                        )
+                elif searched_this_turn(self):
+                    evidence_context = reply_context(self.web_search_last["result"])
+                if functions is not None:
+                    blocked_lookups = (
+                        LOOKUP_TOOL_NAMES - {"web_search"}
+                        if allow_fallback_search
+                        else LOOKUP_TOOL_NAMES
+                    )
+                    functions = [
+                        tool
+                        for tool in functions
+                        if tool["function"]["name"] not in blocked_lookups
+                        and (mode != "chat" or tool["function"]["name"] != "direct_answer")
+                    ] or None
             runtime_context = None
             if recall_answer is None:
                 from core.device.context import context_for_turn
 
                 runtime_context = context_for_turn(self)
+                if evidence_context:
+                    runtime_context = (runtime_context or "") + "\n" + evidence_context
+                if reminder_followup:
+                    runtime_context = (runtime_context or "") + (
+                        "\n用户已经谢绝上一轮的日程邀请，直接回应同一句里的新请求："
+                        + json.dumps(reminder_followup, ensure_ascii=False)
+                    )
+                if (
+                    workspace
+                    and workspace.state["mode"] == "chat"
+                    and getattr(workspace, "topic", None)
+                ):
+                    runtime_context = (
+                        (runtime_context or "")
+                        + "\n用户选定的聊天主题："
+                        + workspace.topic["title"]
+                        + "。按当前宠物性格聊天。开场从用户选的主题切入。有能确认的细节就聊一个；对象不清楚时，顺着用户给的线索开场。后续优先接最新一句，不必每轮提问。"
+                    )
                 if self.client_abort:
                     return False
             if recall_answer is not None:
@@ -478,6 +554,12 @@ class ConversationEngine:
                     ),
                     functions=functions,
                 )
+                if allow_fallback_search:
+                    from core.web_search.response import search_response_stream
+
+                    llm_responses = search_response_stream(
+                        llm_responses, lambda: self.client_abort or chat_cancelled()
+                    )
             else:
                 llm_responses = self.llm.response(
                     self.session_id,
@@ -526,7 +608,11 @@ class ConversationEngine:
 
                     _DA_STREAM_BUFFER = 5
                     for tc in tool_calls_list:
-                        if tc["name"] == "direct_answer" and tc.get("arguments"):
+                        if (
+                            not allow_fallback_search
+                            and tc["name"] == "direct_answer"
+                            and tc.get("arguments")
+                        ):
                             da_text = extract_direct_answer_response(tc["arguments"])
                             sent_len = tc.get("_da_sent", 0)
                             if da_text and len(da_text) > sent_len:
@@ -575,6 +661,8 @@ class ConversationEngine:
             if self.client_abort or chat_cancelled():
                 return False
             self.logger.bind(tag=TAG).error(f"LLM stream processing error: {e}")
+            if getattr(self, "growth_sentence", None) == current_sentence_id:
+                self.growth_sentence = None
             self.tts.tts_text_queue.put(
                 TTSMessageDTO(
                     sentence_id=current_sentence_id,
@@ -621,6 +709,13 @@ class ConversationEngine:
                     self.logger.bind(tag=TAG).error(f"function call error: {content_arguments}")
 
             if not bHasError and len(tool_calls_list) > 0:
+                fallback_requested = allow_fallback_search and any(
+                    tc["name"] == "web_search" for tc in tool_calls_list
+                )
+                if fallback_requested:
+                    tool_calls_list = [
+                        tc for tc in tool_calls_list if tc["name"] != "direct_answer"
+                    ]
                 direct_answer_calls = [
                     tc for tc in tool_calls_list if tc["name"] == "direct_answer"
                 ]
@@ -628,7 +723,7 @@ class ConversationEngine:
 
                 if direct_answer_calls:
                     self.logger.bind(tag=TAG).debug(
-                        f"模型选择 direct_answer，流式已播报，写入对话历史"
+                        "模型选择 direct_answer，完成播报并写入对话历史"
                     )
                     for tc in direct_answer_calls:
                         da_response = extract_direct_answer_response(tc.get("arguments", "{}"))
@@ -674,8 +769,19 @@ class ConversationEngine:
                     self.dialogue.put(Message(role="assistant", content=streamed_text))
                 response_message.clear()
 
-                tool_results = dispatch_tool_calls(self, tool_calls_list)
+                tool_results = dispatch_tool_calls(
+                    self,
+                    tool_calls_list,
+                    allow_chassis=False,
+                    blocked_tools=(
+                        LOOKUP_TOOL_NAMES - {"web_search"}
+                        if fallback_requested
+                        else LOOKUP_TOOL_NAMES
+                    ),
+                )
                 if tool_results is None:
+                    return False
+                if fallback_requested and mode_key(self) != prepared[0][2]:
                     return False
 
                 if tool_results:

@@ -1,7 +1,7 @@
 import request from './request';
 
-export function getUserInfo() {
-  return request.get('/user/info');
+export function getUserInfo(signal?: AbortSignal) {
+  return request.get('/user/info', { signal });
 }
 
 export function updatePassword(currentPassword: string, newPassword: string) {

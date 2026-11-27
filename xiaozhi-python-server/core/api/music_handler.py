@@ -71,7 +71,8 @@ class MusicHandler:
                 raise ValueError('请选择一台已就绪的在线设备')
             if any(not isinstance(body.get(k, ''), str) for k in ('action','trackId','deviceId')):
                 raise ValueError('音乐请求参数无效')
-            data = await player(conn).command(body.get('action'), body.get('trackId'), volume=body.get('volume'), mode=body.get('mode'), source=body.get('source'), position=body.get('position'))
+            data = await player(conn).command(body.get('action'), body.get('trackId'), volume=body.get('volume'), mode=body.get('mode'), source=body.get('source'), position=body.get('position'),
+                playlist_id=body.get('playlistId') if body.get('action') == 'play' else None, study_playlist=body.get('studyPlaylist'))
             return web.json_response({'code':0, 'data':data})
         except ValueError as exc:
             return web.json_response({'code':400, 'msg':str(exc)}, status=400)

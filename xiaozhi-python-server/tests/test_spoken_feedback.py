@@ -102,6 +102,22 @@ class SpokenFeedbackTests(unittest.TestCase):
         self.assertIn('(Live)',answer)
         self.assertNotIn('接下来放',answer)
 
+    def test_personalized_music_and_reminders_preserve_actual_results(self):
+        conn = NS(config={'activeRole': 'pet', 'roles': [{'id': 'pet', 'style': 'witty'}]})
+        track = dict(title='晴天')
+        self.assertEqual('行，就放《晴天》。', music_feedback('play', track, conn=conn))
+        self.assertEqual('好，接着听《晴天》。', music_feedback('resume', track, conn=conn))
+        self.assertIn('随机放你的《收藏》歌单',
+                      music_feedback('play', dict(track, playlistName='收藏', mode='shuffle'), conn=conn))
+
+        now = self.ms('2026-10-05T17:58:26')
+        body = dict(title='喝水', triggerAt=now + 60000, recurrence='once')
+        result = dict(current=dict(title='喝水', scheduledAt=body['triggerAt'], status='scheduled'))
+        self.assertEqual('行，这事我记着。今天下午5点59分提醒你喝水。',
+                         creation_feedback(result, body, now, conn=conn))
+        result['current']['status'] = 'cancelled'
+        self.assertIn('后来取消了', creation_feedback(result, body, now, conn=conn))
+
 
 class AudioGapTests(unittest.IsolatedAsyncioTestCase):
     async def test_expected_music_transition_does_not_hide_later_starvation(self):

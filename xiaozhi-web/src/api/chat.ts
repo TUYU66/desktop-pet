@@ -10,6 +10,7 @@ export interface ChatMessage {
   chatType: string | null;
   content: string;
   createDate: string;
+  reportTime?: string | null;
 }
 
 export interface ChatMessagePage {

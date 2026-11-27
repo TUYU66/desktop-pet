@@ -14,7 +14,7 @@ const statusText: Record<string, string> = {
   multiple_devices: '检测到多台在线设备，暂不下发；初版仅支持一台设备',
 };
 
-export default function WakeWordSettings({ onDirtyChange, onWordChange }: { onDirtyChange: (dirty: boolean) => void; onWordChange: (word: string) => void }) {
+export default function WakeWordSettings({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
   const { message } = App.useApp();
   const [word, setWord] = useState('');
   const [saved, setSaved] = useState<string | null>(null);
@@ -30,11 +30,11 @@ export default function WakeWordSettings({ onDirtyChange, onWordChange }: { onDi
   useEffect(() => {
     let cancelled = false;
     getBotConfig().then(result => {
-      if (!cancelled) { const value = result.data?.customWakeWord || ''; setWord(value); setSaved(value); onWordChange(value);
+      if (!cancelled) { const value = result.data?.customWakeWord || ''; setWord(value); setSaved(value);
         const pronunciation = result.data?.customWakePinyin || ''; setPinyin(pronunciation); setSavedPinyin(pronunciation); }
     }).catch(() => { if (!cancelled) setLoadError(true); });
     return () => { cancelled = true; };
-  }, [onWordChange]);
+  }, []);
   useEffect(() => {
     if (saved === null) return;
     let cancelled = false;
@@ -72,12 +72,12 @@ export default function WakeWordSettings({ onDirtyChange, onWordChange }: { onDi
     <div className="settings-inline-heading"><div><h3 id="settings-wake-title">唤醒设置</h3></div></div>
     {loadError ? <Alert type="error" title="无法读取唤醒词，请刷新页面重试" /> : <>
       <label htmlFor="custom-wake-word">自定义唤醒词</label>
-      <Input id="custom-wake-word" value={word} onChange={event => { setWord(event.target.value); setPinyin(''); onWordChange(event.target.value); }}
+      <Input id="custom-wake-word" value={word} onChange={event => { setWord(event.target.value); setPinyin(''); }}
         maxLength={8} allowClear placeholder="输入 3～8 个汉字，留空关闭" disabled={busy || saved === null}
         status={!valid ? 'error' : undefined} style={{ margin: '8px 0 12px', maxWidth: 400, display: 'flex' }} />
       <label htmlFor="custom-wake-pinyin">指定读音（可选，用于多音字）</label>
       <Input id="custom-wake-pinyin" value={pinyin} onChange={event => setPinyin(event.target.value.toLowerCase())}
-        disabled={busy || !word} maxLength={63} placeholder="留空自动识别，例如：ni hao xiao lan"
+        disabled={busy || !word} maxLength={63} placeholder="留空自动识别"
         style={{ margin: '8px 0 12px', maxWidth: 400, display: 'flex' }} />
       {status?.pinyin && !dirty && <Typography.Paragraph>设备使用的读音：{status.pinyin}</Typography.Paragraph>}
       {!valid && <Typography.Paragraph type="danger">唤醒词填写 3～8 个汉字；指定读音需每字一个拼音、空格分隔且不带声调。</Typography.Paragraph>}

@@ -39,7 +39,7 @@ def needs_confirmation(text):
     # Routing only; V2 still decides meaning and validates every operation.
     return bool(
         re.search(
-            r"记住|记一下|记下来|记着|记到|长期记忆|忘掉|忘记|别记|不要记|删除.*记忆|remember|forget|save.{0,30}memory",
+            r"记住|记一下|记下|记着|记到|长期记忆|忘掉|忘记|别记|不要记|删除.*记忆|remember|forget|note down|write down|save.{0,30}memory",
             text,
             re.I,
         )

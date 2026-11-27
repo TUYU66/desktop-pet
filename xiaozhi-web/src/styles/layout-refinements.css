@@ -1,21 +1,29 @@
-/* Scoped blue actions: keep the rest of the Notion palette unchanged. */
+.notion-theme .settings-page {
+  --action-fill: var(--mode-accent);
+  --action-text: var(--mode-on-accent);
+  --action-hover: color-mix(in srgb, var(--mode-accent) 92%, var(--mode-on-accent));
+  --action-focus: var(--mode-ink);
+  --action-disabled-fill: #f1f1ef;
+  --action-disabled-border: #dededb;
+  --action-disabled-text: #73736f;
+}
 .notion-theme .settings-page .ant-btn-primary:not(.ant-btn-dangerous),
 .notion-theme .qq-chat .composer .ant-btn-primary {
-  background: #2563c9;
-  border-color: #2563c9;
-  color: #fff;
+  background: var(--action-fill, #2563c9);
+  border-color: var(--action-fill, #2563c9);
+  color: var(--action-text, #fff);
   font-weight: 600;
   opacity: 1;
   text-shadow: none;
 }
 .notion-theme .settings-page .ant-btn-primary:not(.ant-btn-dangerous):not(:disabled):hover,
-.notion-theme .qq-chat .composer .ant-btn-primary:not(:disabled):hover { background: #1d53b0; border-color: #1d53b0; color: #fff; }
+.notion-theme .qq-chat .composer .ant-btn-primary:not(:disabled):hover { background: var(--action-hover, #1d53b0); border-color: var(--action-hover, #1d53b0); color: var(--action-text, #fff); }
 .notion-theme .settings-page .ant-btn-primary:not(.ant-btn-dangerous):disabled,
-.notion-theme .qq-chat .composer .ant-btn-primary:disabled { background: #e8eff9; border-color: #d6e0ee; color: #53647e; }
+.notion-theme .qq-chat .composer .ant-btn-primary:disabled { background: var(--action-disabled-fill, #e8eff9); border-color: var(--action-disabled-border, #d6e0ee); color: var(--action-disabled-text, #53647e); }
 .notion-theme .settings-page .ant-btn-primary > span,
 .notion-theme .qq-chat .composer .ant-btn-primary > span { color: inherit; font-size: 14px; }
 .notion-theme .settings-page .ant-btn-primary:focus-visible,
-.notion-theme .qq-chat .composer .ant-btn-primary:focus-visible { outline: 2px solid #2563c9; outline-offset: 3px; }
+.notion-theme .qq-chat .composer .ant-btn-primary:focus-visible { outline: 2px solid var(--action-focus, #2563c9); outline-offset: 3px; }
 .chat-header-slot { display: none; }
 
 @media (min-width: 761px) {
@@ -57,7 +65,7 @@
   .notion-theme .chat-header-slot .page-doodle { display: none; }
   .notion-theme .chat-header-slot .ant-tag { max-width: 144px; font-size: 11px; }
   .notion-theme .chat-header-slot .chat-avatar-link { font-size: 12px; }
-  .notion-theme .is-chat-header .account-button > span:not(.ant-avatar) { display: none; }
+  .notion-theme .is-chat-header .account-name { display: none; }
   .notion-theme .app-content:has(.has-integrated-header) { padding-inline: 20px; }
   .notion-theme .face-expression-row { flex-wrap: wrap; }
   .notion-theme .face-expression-row .ant-select { flex-basis: 100%; }

@@ -6,9 +6,15 @@ import com.xiaozhi.modules.security.config.CurrentUser;
 import com.xiaozhi.modules.user.entity.BotConfigEntity;
 import com.xiaozhi.modules.user.entity.UserEntity;
 import com.xiaozhi.modules.user.dao.BotConfigDao;
+import com.xiaozhi.modules.user.dao.UserDao;
 import com.xiaozhi.modules.user.service.UserService;
 import jakarta.annotation.Resource;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.reactive.function.client.WebClient;
 
@@ -24,11 +30,27 @@ import java.util.stream.Collectors;
 @RequestMapping("/xiaozhi/api/user")
 public class UserController {
 
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private record Personality(String id, String name, String description, String legacyName, String defaultVoice) {}
+    private static final List<Personality> PERSONALITIES;
+    static {
+        try (var stream = UserController.class.getResourceAsStream("/pet-personalities.json")) {
+            PERSONALITIES = List.of(JSON.readValue(stream, Personality[].class));
+        } catch (java.io.IOException error) {
+            throw new ExceptionInInitializerError(error);
+        }
+    }
+    private static String styleId(String value) {
+        return PERSONALITIES.stream().filter(p -> p.id().equals(value) || p.name().equals(value) || p.legacyName().equals(value))
+                .map(Personality::id).findFirst().orElse("");
+    }
+
     @Resource
     private UserService userService;
 
     @Resource
     private BotConfigDao botConfigDao;
+    @Resource private UserDao userDao;
 
     @Resource
     private WebClient webClient;
@@ -48,6 +70,7 @@ public class UserController {
         data.put("avatar", user.getAvatar());
         data.put("nickname", user.getNickname());
         data.put("superAdmin", user.getSuperAdmin());
+        data.put("petSetupPending", Boolean.TRUE.equals(user.getPetSetupPending()));
         return Result.ok(data);
     }
 
@@ -65,8 +88,11 @@ public class UserController {
 
     /** 获取机器人配置（prompt / wakeWords） */
     @GetMapping("/config")
+    @Transactional
     public Result<Map<String, String>> getConfig(@CurrentUser UserEntity user) {
         if (user == null) return Result.error(401, "未登录");
+        // Concurrent first visits must initialize only one set of default roles.
+        userDao.lockForPetConfig(user.getId());
         List<BotConfigEntity> list = botConfigDao.selectList(
                 new LambdaQueryWrapper<BotConfigEntity>().eq(BotConfigEntity::getUserId, user.getId()));
         Map<String, String> config = list.stream()
@@ -80,14 +106,17 @@ public class UserController {
             config = list.stream()
                     .collect(Collectors.toMap(BotConfigEntity::getConfigKey, BotConfigEntity::getConfigValue));
         }
+        config.remove("voice");
+        try { config.put("personalities", JSON.writeValueAsString(PERSONALITIES)); }
+        catch (JsonProcessingException e) { throw new IllegalStateException(e); }
         return Result.ok(config);
     }
 
     private void initDefaultConfig(Long userId) {
         LocalDateTime now = LocalDateTime.now();
-        String roles = "[{\"id\": \"default\", \"name\": \"小智\", \"prompt\": \"你是小智，一个温和自然的桌面陪伴机器人。认真倾听用户的日常分享，表达简洁，不编造事实或任务执行结果。\", \"wakeWords\": \"你好小智\", \"voice\": \"zh-CN-XiaoxiaoNeural\"}]";
-        String[] keys = {"roles", "activeRole", "prompt", "wakeWords", "voice"};
-        String[] values = {roles, "default", "你是小智，一个温和自然的桌面陪伴机器人。认真倾听用户的日常分享，表达简洁，不编造事实或任务执行结果。", "你好小智", "zh-CN-XiaoxiaoNeural"};
+        String roles = "[{\"id\": \"default\", \"name\": \"小智\", \"prompt\": \"你是小智，一个温和自然的桌面陪伴机器人。认真倾听用户的日常分享，表达简洁，不编造事实或任务执行结果。\", \"wakeWords\": \"你好小智\"}]";
+        String[] keys = {"roles", "activeRole", "prompt", "wakeWords"};
+        String[] values = {roles, "default", "你是小智，一个温和自然的桌面陪伴机器人。认真倾听用户的日常分享，表达简洁，不编造事实或任务执行结果。", "你好小智"};
         for (int i = 0; i < keys.length; i++) {
             BotConfigEntity cfg = new BotConfigEntity();
             cfg.setUserId(userId);
@@ -101,9 +130,56 @@ public class UserController {
 
     /** 保存机器人配置 */
     @PutMapping("/config")
+    @Transactional
     public Result<?> saveConfig(@CurrentUser UserEntity user, @RequestBody Map<String, String> body) {
         if (user == null) return Result.error(401, "未登录");
         body = new java.util.HashMap<>(body);
+        boolean finishSetup = "true".equals(body.remove("finishPetSetup"));
+        body.remove("voice");
+        if (body.isEmpty() && !finishSetup) return Result.ok();
+        boolean profileEdit = body.containsKey("style");
+        if (finishSetup || profileEdit || body.containsKey("roles") || body.containsKey("activeRole")) {
+            userDao.lockForPetConfig(user.getId());
+            Map<String, String> saved = botConfigDao.selectList(new LambdaQueryWrapper<BotConfigEntity>()
+                    .eq(BotConfigEntity::getUserId, user.getId())).stream()
+                    .collect(Collectors.toMap(BotConfigEntity::getConfigKey, BotConfigEntity::getConfigValue));
+            String active = body.getOrDefault("activeRole", saved.getOrDefault("activeRole", "default"));
+            if (active == null || active.isBlank()) return Result.error("宠物配置无效");
+            String encodedRoles = body.getOrDefault("roles", saved.getOrDefault("roles", "[]"));
+            if (encodedRoles == null) return Result.error("宠物配置格式无效");
+            try {
+                var roles = JSON.readTree(encodedRoles);
+                if (roles == null || !roles.isArray()) return Result.error("宠物配置格式无效");
+                com.fasterxml.jackson.databind.node.ObjectNode role = null;
+                for (var row : roles) if (row instanceof com.fasterxml.jackson.databind.node.ObjectNode editable) {
+                    editable.remove("voice");
+                    if (role == null && active.equals(row.path("id").asText())) role = editable;
+                }
+                if (role == null && profileEdit) {
+                    role = ((com.fasterxml.jackson.databind.node.ArrayNode) roles).addObject();
+                    role.put("id", active);
+                }
+                if (role == null) return Result.error("宠物配置无效");
+                if (profileEdit) {
+                    for (String key : List.of("name", "style", "userName")) {
+                        String raw = body.get(key);
+                        String value = raw == null ? "" : raw.strip();
+                        if ((!key.equals("userName") && value.isBlank()) ||
+                                (List.of("name","userName").contains(key) && value.length() > 30)) return Result.error("宠物配置无效");
+                        role.put(key, value);
+                        body.remove(key);
+                    }
+                    role.remove("prompt");
+                }
+                String id = styleId(role.path("style").asText());
+                if (id.isEmpty() || role.path("name").asText("").isBlank() ||
+                        (finishSetup && role.path("userName").asText("").isBlank()))
+                    return Result.error("请填写完整的宠物配置并选择有效性格");
+                role.put("style", id);
+                body.put("roles", JSON.writeValueAsString(roles));
+                body.put("activeRole", active);
+            } catch (JsonProcessingException e) { return Result.error("宠物配置格式无效"); }
+        }
         if (body.containsKey("customWakeWord")) {
             String word = body.get("customWakeWord");
             if (word == null || (!word.isEmpty() && !word.matches("[\\u4e00-\\u9fff]{3,8}"))) {
@@ -143,12 +219,30 @@ public class UserController {
             }
         }
 
-        // 异步通知 Python 服务热重载（不能阻塞当前请求）
+        if (finishSetup) {
+            UserEntity completed = new UserEntity();
+            completed.setId(user.getId());
+            completed.setPetSetupPending(false);
+            userService.updateUser(completed);
+        }
+        boolean wakeOnly = body.containsKey("customWakeWord") && body.keySet().stream()
+                .allMatch(k -> k.equals("customWakeWord") || k.equals("customWakePinyin"));
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() { notifyReload(wakeOnly); }
+            });
+        } else {
+            notifyReload(wakeOnly);
+        }
+        return Result.ok();
+    }
+
+    private void notifyReload(boolean wakeOnly) {
         try {
             webClient.post()
                     .uri(pythonBaseUrl + "/xiaozhi/config/reload")
                     .header("Service-Key",deviceServiceKey.isBlank()?"xiaozhi-device":deviceServiceKey)
-                    .bodyValue(Map.of("wakeOnly", body.containsKey("customWakeWord") && body.keySet().stream().allMatch(k->k.equals("customWakeWord")||k.equals("customWakePinyin"))))
+                    .bodyValue(Map.of("wakeOnly", wakeOnly))
                     .retrieve()
                     .bodyToMono(String.class)
                     .subscribe(
@@ -159,7 +253,6 @@ public class UserController {
             System.err.println("通知 Python 重载异常: " + e.getMessage());
         }
 
-        return Result.ok();
     }
 
     @GetMapping("/wake-word-status")

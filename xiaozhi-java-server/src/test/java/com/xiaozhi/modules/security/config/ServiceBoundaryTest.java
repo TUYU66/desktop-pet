@@ -44,7 +44,7 @@ class ServiceBoundaryTest {
     }
     @Test void privateServiceKeyCanResolveRoleSessionButCannotReadArbitraryChats() {
         check("/xiaozhi/api/chat/session-by-role/default", "private-test", true);
-        check("/xiaozhi/api/chat/sessions", "private-test", false);
+        check("/xiaozhi/api/chat/sessions/other-session/message-page", "private-test", false);
     }
     private void check(String path,String key,boolean allowed) {
         var filter=new AuthFilter(); var users=mock(UserDao.class);

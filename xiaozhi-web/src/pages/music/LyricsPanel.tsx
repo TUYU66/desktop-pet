@@ -6,7 +6,7 @@ import type { Lyrics } from '../../api/netease';
 import type { Source } from './PlayerControls';
 import { activeLyric, parseLrc } from './lyrics';
 
-export default function LyricsPanel({ source, trackId, seconds }: { source: Source; trackId: string; seconds: number }) {
+export default function LyricsPanel({ source, trackId, seconds, compact = false }: { source: Source; trackId: string; seconds: number; compact?: boolean }) {
   const [data, setData] = useState<Lyrics>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -36,7 +36,7 @@ export default function LyricsPanel({ source, trackId, seconds }: { source: Sour
     const followPlayback = () => {
       const row = active.current, box = viewport.current;
       if (row && box && box.clientHeight && !document.hidden) box.scrollTo({ top: row.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - box.clientHeight / 2 + row.clientHeight / 2,
-        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+        behavior: 'smooth' });
     };
     followPlayback();
     document.addEventListener('visibilitychange', followPlayback);
@@ -44,6 +44,7 @@ export default function LyricsPanel({ source, trackId, seconds }: { source: Sour
     if (viewport.current) observer.observe(viewport.current);
     return () => { document.removeEventListener('visibilitychange', followPlayback); observer.disconnect(); };
   }, [index, lines]);
+  if (compact) return <p className="overview-lyric" aria-label="当前歌词">{loading ? '正在读取歌词…' : error || (lines.length ? lines[index]?.text || '前奏' : original.plain[0] || (data?.instrumental ? '纯音乐' : '暂无歌词'))}</p>;
   return <section className="music-lyrics" aria-label="歌曲歌词">
     <div className="music-lyrics-heading"><h3>歌词</h3></div>
     {loading ? <Spin /> : error ? <Alert type="warning" message={error} action={<Button size="small" onClick={() => setRetry(value => value + 1)}>重试</Button>} /> :

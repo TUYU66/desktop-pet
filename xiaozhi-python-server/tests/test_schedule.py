@@ -61,6 +61,14 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('提醒你',await respond(self.conn,'下午三点'))
         self.assertEqual(ms('2026-09-15T15:00:00'),self.commands.call_args.args[1]['triggerAt'])
         self.assertEqual('拿快递',self.commands.call_args.args[1]['title'])
+    async def test_spoken_alarm_uses_the_reminder_receipt(self):
+        self.assertIn('闹钟', await respond(self.conn, '明早七点帮我设个闹钟'))
+        self.assertEqual(ms('2026-09-15T07:00:00'), self.commands.call_args.args[1]['triggerAt'])
+        self.assertIn('几点', await respond(self.conn, '帮我设个闹钟'))
+        self.assertIn('闹钟', await respond(self.conn, '晚上八点'))
+        self.assertEqual(ms('2026-09-14T20:00:00'), self.commands.call_args.args[1]['triggerAt'])
+        self.assertIsNone(await respond(self.conn, '别给我设个闹钟'))
+        self.assertEqual(self.commands.await_count, 2)
     async def test_failed_create_retry_reuses_id_and_time(self):
         calls=0
         def retry(device,body):
@@ -134,7 +142,7 @@ class ScheduleExitTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(conn.return_to_standby)
                 messages=list(conn.tts.tts_text_queue.queue)
                 self.assertIn('提醒你出门',messages[1].content_detail)
-                self.assertIn('北京时间',messages[1].content_detail)
+                self.assertIn('今天上午10点',messages[1].content_detail)
                 await sendAudioMessage(conn,SentenceType.LAST,[],None,conn.sentence_id)
                 self.assertTrue(conn.standby)
                 api=ReminderHandler(NS(device_handlers={'target':conn}))

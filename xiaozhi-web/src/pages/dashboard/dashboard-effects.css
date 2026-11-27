@@ -1,5 +1,4 @@
 .overview-actions { display: flex; gap: 12px; align-items: center; }
-.secondary-link { font-size: 13px; color: #646464; }
 @media (max-width: 760px) { .overview-actions { gap: 8px; } }
 .recent-conversations { margin-top: 24px; }
 .recent-message-list { display: grid; gap: 10px; }

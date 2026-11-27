@@ -1,5 +1,4 @@
 import os
-import io
 import wave
 import uuid
 import json
@@ -17,6 +16,7 @@ from config.logger import setup_logging
 from core.providers.asr.dto.dto import InterfaceType
 from core.handle.receiveAudioHandle import startToChat
 from core.reporting.chat_reports import enqueue_asr_report
+from core.device.wake_word import matches_wake_echo
 from core.utils.util import remove_punctuation_and_length
 from core.handle.receiveAudioHandle import handleAudioMessage
 from core.utils.voice_diagnostics import count as count_voice
@@ -181,7 +181,7 @@ class ASRProviderBase(ABC):
                 count_voice(conn, 'asr_text')
                 if (wake_echo and wake_echo[2] == session
                         and 0 <= recognition_started - wake_echo[1] <= 8
-                        and normalized_text == wake_echo[0]):
+                        and matches_wake_echo(normalized_text, wake_echo[0])):
                     logger.bind(tag=TAG).info("忽略本次唤醒后的重复唤醒词识别")
                     await self._send_recognition_state(conn, "done")
                     return
@@ -205,42 +205,6 @@ class ASRProviderBase(ABC):
                     await self._send_recognition_state(conn, "error")
                 except Exception:
                     pass  # The original failure is already logged; transport may be down.
-
-    def _build_enhanced_text(self, text: str, speaker_name: Optional[str]) -> str:
-        """构建包含说话人信息的文本（仅用于纯文本ASR）"""
-        if speaker_name and speaker_name.strip():
-            return json.dumps(
-                {"speaker": speaker_name, "content": text}, ensure_ascii=False
-            )
-        else:
-            return text
-
-    def _pcm_to_wav(self, pcm_data: bytes) -> bytes:
-        """将PCM数据转换为WAV格式"""
-        if len(pcm_data) == 0:
-            logger.bind(tag=TAG).warning("PCM数据为空，无法转换WAV")
-            return b""
-
-        # 确保数据长度是偶数（16位音频）
-        if len(pcm_data) % 2 != 0:
-            pcm_data = pcm_data[:-1]
-
-        # 创建WAV文件头
-        wav_buffer = io.BytesIO()
-        try:
-            with wave.open(wav_buffer, "wb") as wav_file:
-                wav_file.setnchannels(1)  # 单声道
-                wav_file.setsampwidth(2)  # 16位
-                wav_file.setframerate(16000)  # 16kHz采样率
-                wav_file.writeframes(pcm_data)
-
-            wav_buffer.seek(0)
-            wav_data = wav_buffer.read()
-
-            return wav_data
-        except Exception as e:
-            logger.bind(tag=TAG).error(f"WAV转换失败: {e}")
-            return b""
 
     def stop_ws_connection(self):
         pass

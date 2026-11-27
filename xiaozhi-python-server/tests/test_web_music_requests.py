@@ -37,7 +37,7 @@ class WebMusicRequestTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.conn = SimpleNamespace(
             stop_event=threading.Event(), session_id='session', sentence_id='music-stream',
-            standby=False, chat_lock=threading.Lock(), client_abort=False,
+            config={}, standby=False, chat_lock=threading.Lock(), client_abort=False,
             client_is_speaking=True,
             local_music=SimpleNamespace(state='playing', awaiting_sentence='reply',
                 command=AsyncMock(return_value={'name': 'song', 'volume': 70})))
@@ -166,8 +166,8 @@ class WebMusicRequestTests(unittest.IsolatedAsyncioTestCase):
         self.previous.reply_finished.set()
         wait_for = asyncio.wait_for
         async def stuck(conn, text, web=False): await asyncio.Event().wait()
-        def bounded(operation, timeout):
-            return wait_for(operation, .01 if timeout == 45 else timeout)
+        async def bounded(operation, timeout):
+            return await wait_for(operation, .01 if timeout == 45 else timeout)
         with patch('core.music.conversation.handle_input', side_effect=stuck), \
                 patch('core.api.chat_handler.asyncio.wait_for', side_effect=bounded):
             await self.api.execute(self.record, '下一首', '')

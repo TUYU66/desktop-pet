@@ -1,6 +1,7 @@
 """Music routing regressions; no real device or model calls."""
 import unittest
 import threading
+import time
 from unittest.mock import AsyncMock, Mock, patch
 from types import SimpleNamespace
 from core.music.conversation import parse_control, split_music_request, handle_input
@@ -36,6 +37,7 @@ class MusicCommandTests(unittest.TestCase):
     def test_next_is_operation_not_generated_title(self):
         for text in ('下一首。', '播放下一首', '请下一首吧'):
             self.assertEqual(parse_control(text), ('next', {}))
+        self.assertEqual(parse_control('播放音乐', music_context=True), ('play', {}))
 
     def test_name_keeps_artist(self):
         self.assertEqual(parse_control('播放《测试歌曲-测试歌手》'), ('play', {'name': '《测试歌曲-测试歌手》'}))
@@ -92,6 +94,43 @@ class MusicCommandTests(unittest.TestCase):
 
 
 class MusicConsentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_music_mode_queries_real_status_and_uses_platform_search(self):
+        snapshot = dict(state='paused', title='晴天', artist='周杰伦', mode='shuffle', position=65)
+        music = SimpleNamespace(state='paused', status=Mock(return_value=snapshot), command=AsyncMock(
+            return_value={'title': '晴天', 'artist': '周杰伦'}))
+        workspace = SimpleNamespace(state={'mode': 'music'})
+        conn = SimpleNamespace(local_music=music, session_id='pet', chat_lock=threading.Lock(),
+                               server=SimpleNamespace(workspace_mode=workspace), report_enabled=False)
+        with patch('core.music.conversation.pause_for_chat', new_callable=AsyncMock), \
+                patch('core.music.conversation.say', new_callable=AsyncMock):
+            self.assertEqual(await handle_input(conn, '现在放的是哪一首', asr_reported=True),
+                             (True, '当前暂停在周杰伦的《晴天》。当前是随机播放。'))
+            self.assertIn('1分5秒', (await handle_input(conn, '查询播放进度', asr_reported=True))[1])
+            music.command.assert_not_awaited()
+            self.assertIn('周杰伦', (await handle_input(conn, '在音乐平台搜一首周杰伦的《晴天》再播放', asr_reported=True))[1])
+        self.assertEqual(music.command.await_args.args, ('play',))
+        self.assertEqual(music.command.await_args.kwargs['source'], 'netease')
+        self.assertEqual(music.command.await_args.kwargs['name'], '周杰伦的《晴天》')
+
+    async def test_study_song_consent_switches_and_plays_only_on_yes(self):
+        for reply in ('好', '确定', '取消'):
+            workspace = SimpleNamespace(state={'mode':'study', 'revision':7}, select=AsyncMock())
+            music = SimpleNamespace(state='stopped', command=AsyncMock(return_value={'name':'晴天'}))
+            conn = SimpleNamespace(local_music=music, session_id='pet', chat_lock=threading.Lock(),
+                                   server=SimpleNamespace(workspace_mode=workspace),
+                                   study_song_offer=('pet', 7, time.monotonic(), {'title':'晴天'}, 'timer'))
+            with patch('core.music.conversation.pause_for_chat', new_callable=AsyncMock), patch(
+                    'core.reporting.chat_reports.enqueue_asr_report'), patch('core.music.conversation.say', new_callable=AsyncMock):
+                handled, _ = await handle_input(conn, reply)
+            self.assertTrue(handled)
+            self.assertIsNone(conn.study_song_offer)
+            if reply != '取消':
+                workspace.select.assert_awaited_once_with('music', confirmation={'revision':7, 'sessionId':'timer', 'target':'music'})
+                self.assertEqual(music.command.await_args.kwargs['title'], '晴天')
+            else:
+                workspace.select.assert_not_awaited()
+                music.command.assert_not_awaited()
+
     async def test_shuffle_playlist_reply_and_command_use_same_mode(self):
         music = SimpleNamespace(state='playing', command=AsyncMock(return_value=dict(
             name='歌手 - 歌曲', playlistName='TUY鱼喜欢的音乐', mode='shuffle')))
@@ -140,7 +179,7 @@ class MusicConsentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_chat_mode_change_resumes_music_after_acknowledgement(self):
         music = SimpleNamespace(state='playing', command=AsyncMock(return_value=dict(mode='single', name='晴天')))
-        conn = SimpleNamespace(local_music=music, session_id='session', chat_lock=threading.Lock())
+        conn = SimpleNamespace(local_music=music, session_id='session', chat_lock=threading.Lock(), report_enabled=False)
         async def pause(conn, for_chat=True): music.state = 'paused'
         with patch('core.music.conversation.pause_for_chat', side_effect=pause), \
                 patch('core.reporting.chat_reports.enqueue_asr_report', Mock()), \

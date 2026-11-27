@@ -2,8 +2,6 @@ package com.xiaozhi.modules.security.service;
 
 import cn.hutool.core.util.IdUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.xiaozhi.common.exception.BusinessException;
-import com.xiaozhi.common.exception.ErrorCode;
 import com.xiaozhi.modules.security.dao.UserTokenDao;
 import com.xiaozhi.modules.security.entity.UserTokenEntity;
 import com.xiaozhi.modules.user.entity.UserEntity;
@@ -38,21 +36,6 @@ public class TokenService {
         userTokenDao.insert(tokenEntity);
 
         return token;
-    }
-
-    /**
-     * 根据 token 获取用户 ID
-     */
-    public Long getUserIdByToken(String token) {
-        UserTokenEntity tokenEntity = userTokenDao.selectOne(
-                new LambdaQueryWrapper<UserTokenEntity>()
-                        .eq(UserTokenEntity::getToken, token)
-                        .gt(UserTokenEntity::getExpireDate, LocalDateTime.now())
-        );
-        if (tokenEntity == null) {
-            throw new BusinessException(ErrorCode.UNAUTHORIZED);
-        }
-        return tokenEntity.getUserId();
     }
 
     /**

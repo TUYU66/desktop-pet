@@ -1,6 +1,20 @@
 import AppRouter from './router';
+import { StyleProvider, type Transformer } from '@ant-design/cssinjs';
 import { ConfigProvider, App as AntdApp } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
+import { useLayoutEffect, useMemo } from 'react';
+import { useModeTheme } from './store/modeTheme';
+import './styles/mode-theme.css';
+
+const antStyleTransformers: Transformer[] = [{
+  visit: styles => {
+    const rule = '@media (prefers-reduced-motion: reduce)';
+    if (!(rule in styles)) return styles;
+    const filtered = { ...styles };
+    delete filtered[rule];
+    return filtered;
+  },
+}];
 
 const theme = {
   token: {
@@ -55,12 +69,28 @@ const theme = {
 };
 
 function App() {
+  const mode = useModeTheme(state => state.mode);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.mode = mode.value;
+    for (const [key, value] of Object.entries({
+      '--mode-accent': mode.accent, '--mode-ink': mode.ink, '--mode-on-accent': mode.onAccent,
+      '--mode-tint': mode.tint,
+    })) root.style.setProperty(key, value);
+  }, [mode]);
+  const activeTheme = useMemo(() => ({
+    ...theme,
+    token: { ...theme.token, colorPrimary: mode.ink, colorLink: mode.ink,
+      colorPrimaryBg: mode.tint, controlOutline: mode.tint },
+  }), [mode]);
   return (
-    <ConfigProvider locale={zhCN} theme={theme}>
-      <AntdApp className="notion-theme">
-        <AppRouter />
-      </AntdApp>
-    </ConfigProvider>
+    <StyleProvider transformers={antStyleTransformers}>
+      <ConfigProvider locale={zhCN} theme={activeTheme}>
+        <AntdApp className="notion-theme">
+          <AppRouter />
+        </AntdApp>
+      </ConfigProvider>
+    </StyleProvider>
   );
 }
 

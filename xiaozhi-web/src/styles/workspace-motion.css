@@ -35,11 +35,9 @@
 .notion-theme .memory-row details[open] > :not(summary) { animation: detail-unfold 220ms ease-out both; }
 
 /* Reminders: opening detail sheets and a brief arrival cue on due items. */
-.notion-theme .reminder-row, .notion-theme .active-reminder, .notion-theme .reminder-history-item { animation: row-reveal 320ms ease-out both; transition: background-color 180ms ease, border-color 180ms ease; }
-.notion-theme .active-reminder.needs-response { animation: reminder-arrive 700ms ease-out both; }
-.notion-theme .reminder-history[open] > :not(summary), .notion-theme .active-reminder-details[open] > :not(summary), .notion-theme .history-item-details[open] > :not(summary) { animation: detail-unfold 240ms ease-out both; }
-.notion-theme .reminder-create:focus-within { border-color: #c5bdeb; transition: border-color 180ms ease; }
-.notion-theme .history-filters .ant-btn, .notion-theme .active-reminder-time { transition: background-color 180ms ease, color 180ms ease; }
+.notion-theme .reminder-history-item { animation: row-reveal 320ms ease-out both; transition: background-color 180ms ease, border-color 180ms ease; }
+.notion-theme .history-item-details[open] > :not(summary) { animation: detail-unfold 240ms ease-out both; }
+.notion-theme .history-filters .ant-btn { transition: background-color 180ms ease, color 180ms ease; }
 
 /* Music: playback is represented by real state, never an always-on meter. */
 .music-playback-label { display: inline-flex; align-items: center; gap: 9px; }
@@ -55,7 +53,6 @@
 .notion-theme .music-track { transition: background-color 180ms ease; }
 .notion-theme .music-lyric-line { transition: color 220ms ease, opacity 220ms ease, background-color 220ms ease; }
 .notion-theme .music-lyric-line.active { background: #f8f6ff; border-radius: 6px; }
-.notion-theme .music-album-cover { transition: box-shadow 240ms ease; }
 .notion-theme .ant-tabs-ink-bar { transition: width 240ms ease, left 240ms ease, transform 240ms ease; }
 .notion-theme .ant-tabs-tabpane-active { animation: tab-content-reveal 220ms ease-out both; }
 
@@ -63,9 +60,6 @@
    animations on every keystroke or intercepting pointer events. */
 .notion-theme .settings-card .ant-form-item { transition: background-color 180ms ease; }
 .notion-theme .settings-card .ant-form-item:focus-within .ant-form-item-label > label { color: #5645d4; transition: color 180ms ease; }
-.notion-theme .settings-preview { transition: border-color 220ms ease, box-shadow 220ms ease; }
-.notion-theme .settings-columns:focus-within .settings-preview { border-color: #bdb2e9; box-shadow: 0 0 0 3px #f5f2ff; }
-.notion-theme .preview-mascot { transition: transform 240ms ease; }
 .notion-theme .ant-slider-handle::after { transition: box-shadow 160ms ease, width 160ms ease, height 160ms ease; }
 .notion-theme .ant-input, .notion-theme .ant-input-affix-wrapper, .notion-theme .ant-select-selector { transition: border-color 180ms ease, box-shadow 180ms ease; }
 
@@ -73,11 +67,9 @@
   .notion-theme .memory-row:hover, .notion-theme .music-track:hover { background-color: #f8f7fc; }
   .notion-theme .memory-group:hover .memory-category-mark { transform: scaleY(1.15); }
   .notion-theme .chat-avatar:hover { transform: rotate(-4deg); box-shadow: 0 0 0 3px #eeecfa; }
-  .notion-theme .reminder-row:hover, .notion-theme .reminder-history-item:hover { background-color: #fafaf9; }
+  .notion-theme .reminder-history-item:hover { background-color: #fafaf9; }
   .notion-theme .netease-back:hover .anticon { transform: translateX(-3px); }
   .notion-theme .netease-back .anticon { transition: transform 180ms ease; }
-  .notion-theme .settings-preview:hover .preview-mascot { transform: rotate(-8deg); }
-  .notion-theme .music-album-cover:hover { box-shadow: 4px 5px 0 #e6e0f5; }
   .notion-theme .ant-btn:not(:disabled):not(.ant-btn-loading):active { transform: scale(.98); }
 }
 @keyframes sketch-arrive { from { opacity: 0; transform: scale(.9) rotate(-6deg); } to { opacity: 1; transform: none; } }
@@ -95,7 +87,6 @@
 @keyframes paper-open { from { opacity: 0; transform: perspective(800px) rotateX(-3deg); } to { opacity: 1; transform: none; } }
 @keyframes detail-unfold { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: none; } }
 @keyframes row-reveal { from { opacity: 0; transform: translateX(-5px); } to { opacity: 1; transform: none; } }
-@keyframes reminder-arrive { from { box-shadow: 0 0 0 4px #e8c77440; } to { box-shadow: 0 0 0 0 transparent; } }
 @keyframes music-meter { from { transform: scaleY(.35); } to { transform: scaleY(1); } }
 @keyframes library-open { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: none; } }
 @keyframes cover-arrive { from { opacity: 0; transform: scale(.97); } to { opacity: 1; transform: none; } }
@@ -103,7 +94,4 @@
 @media (max-width: 760px) {
   .page-doodle { width: 62px; height: 38px; margin-left: 10px; }
   .notion-theme .chat-heading .page-doodle { width: 48px; height: 28px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .notion-theme *, .notion-theme *::before, .notion-theme *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

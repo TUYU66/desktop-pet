@@ -46,6 +46,8 @@ async def handle_user_intent(conn: "ConnectionHandler", text):
         return False
     # 会话开始时生成sentence_id
     conn.sentence_id = str(uuid.uuid4().hex)
+    from core.conversation.growth import bind_turn
+    bind_turn(conn)
     # 处理各种意图
     return await process_intent_result(conn, intent_result, text)
 
@@ -95,7 +97,9 @@ async def process_intent_result(
                 f"检测到function_call格式的意图结果: {intent_data['function_call']['name']}"
             )
             function_name = intent_data["function_call"]["name"]
-            if function_name == "continue_chat":
+            from core.web_search.service import LOOKUP_TOOL_NAMES
+
+            if function_name == "continue_chat" or function_name in LOOKUP_TOOL_NAMES:
                 return False
 
             if function_name == "result_for_context":
@@ -180,6 +184,11 @@ async def process_intent_result(
 
                     if result.action == Action.RESPONSE:  # 直接回复前端
                         text = result.response
+                        pending = getattr(conn, 'pending_chassis_action', None)
+                        if pending and pending['sentence_id'] == conn.sentence_id:
+                            from core.reporting.chat_reports import service_feedback
+                            pending['receipt_input'] = original_text
+                            service_feedback(conn, conn.sentence_id)
                         if text is not None:
                             speak_txt(conn, text)
                     elif result.action == Action.REQLLM:  # 调用函数后再请求llm生成回复
@@ -215,6 +224,10 @@ async def process_intent_result(
 
 
 def speak_txt(conn: "ConnectionHandler", text):
+    from core.conversation.feedback import ServiceReceipt
+    from core.reporting.chat_reports import service_feedback
+    if isinstance(text, ServiceReceipt):
+        service_feedback(conn, conn.sentence_id, getattr(conn, "latest_user_text", None))
     conn.task_followup_sentence = conn.sentence_id
     # 记录文本到 sentence_id 映射
     conn.tts.store_tts_text(conn.sentence_id, text)

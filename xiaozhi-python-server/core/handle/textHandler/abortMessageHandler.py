@@ -21,12 +21,11 @@ class AbortTextMessageHandler(TextMessageHandler):
             begin_interaction(conn, awake=True)
         elif reason == 'speech_detected' and supports_standby(conn) and not conversation_awake(conn):
             return  # Speech/echo during a web reply is not a wake-word event.
-        current = getattr(conn, 'local_music', None)
-        music_wake = (msg_json.get('reason') == 'wake_word_detected'
-                      and current and current.state in ('playing', 'loading'))
+        player_state = getattr(getattr(conn, 'local_music', None), 'state', None)
         await handleAbortMessage(conn)
-        if music_wake:
-            # The wake reason itself is sufficient. A following listen:start
-            # is only a device acknowledgement, and may not arrive at all.
+        if reason == 'wake_word_detected':
+            from core.conversation.workspace_mode import current_mode
             from core.music import prompt_music_control
-            await prompt_music_control(conn)
+            # A wake while the device is speaking may have no listen:detect.
+            if player_state in ('loading', 'playing') or (current_mode(conn) == 'music' and conn.config.get('enable_greeting', True)):
+                await prompt_music_control(conn, playing=player_state == 'playing')

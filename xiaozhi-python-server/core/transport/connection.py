@@ -131,6 +131,8 @@ class ConnectionHandler(ConversationEngine):
         self.timeout_task = None
 
         self.features = None
+        self._device_hello_seen = False
+        self._closing = False
 
         self.prompt_manager = PromptManager(self.config, self.logger)
 
@@ -149,10 +151,6 @@ class ConnectionHandler(ConversationEngine):
             )
 
             self.device_id = self.headers.get("device-id", None)
-            if self.server and self.device_id:
-                self.server.device_handlers[self.device_id] = self
-                self.logger.bind(tag=TAG).info(f"设备 {self.device_id} 注册到 server 映射表")
-
             self.websocket = ws
 
             self.first_activity_time = time.time() * 1000
@@ -192,6 +190,11 @@ class ConnectionHandler(ConversationEngine):
                     await self.close(ws)
                 except Exception as close_error:
                     self.logger.bind(tag=TAG).error(f"强制关闭连接时出错: {close_error}")
+
+    async def register_device(self):
+        if self.server and self.device_id and not self._device_hello_seen and not self._closing:
+            await self.server.workspace_mode.device_connected(self.device_id, self, self.headers.get("boot-id"))
+            self._device_hello_seen = True
 
     async def _save_and_close(self, ws):
         """完成会话标题上报并关闭连接；长期记忆已在每轮对话后保存。"""
@@ -368,13 +371,12 @@ class ConnectionHandler(ConversationEngine):
             self.logger.bind(tag=TAG).info("聊天记录上报线程已启动")
 
     def _initialize_tts(self):
+        from core.conversation.personality import role_voice
+
         tts = initialize_tts(self.config)
         if tts is None:
             tts = DefaultTTS(self.config, delete_audio_file=True)
-        # 如果 config 中有运行时音色配置（从 Java 热重载过来的），覆盖默认音色
-        runtime_voice = self.config.get("voice")
-        if runtime_voice:
-            tts.voice = runtime_voice
+        tts.voice = role_voice(self.config)
         return tts
 
     def _initialize_asr(self):
@@ -492,7 +494,7 @@ class ConnectionHandler(ConversationEngine):
                 try:
                     if self.executor is None:
                         continue
-                    self.executor.submit(process_report, self, *item)
+                    process_report(self, *item)  # Receipts refer to the preceding persisted user row.
                 except Exception as e:
                     self.logger.bind(tag=TAG).error(f"聊天记录上报线程异常: {e}")
             except queue.Empty:
@@ -509,6 +511,12 @@ class ConnectionHandler(ConversationEngine):
 
     async def close(self, ws=None):
         """资源清理方法"""
+        self._closing = True
+        if self.server and self.device_id:
+            try:
+                await self.server.workspace_mode.device_disconnected(self.device_id, self)
+            except Exception as error:
+                self.logger.bind(tag=TAG).error("设备离线时暂停专注失败: {}", error)
         try:
             from core.conversation.cancellation import cancel_active_chat
             cancel_active_chat(self)
@@ -586,10 +594,6 @@ class ConnectionHandler(ConversationEngine):
         except Exception as e:
             self.logger.bind(tag=TAG).error(f"关闭连接时出错: {e}")
         finally:
-            if self.server and self.device_id:
-                if self.server.device_handlers.get(self.device_id) is self:
-                    self.server.device_handlers.pop(self.device_id, None)
-                self.logger.bind(tag=TAG).info(f"设备 {self.device_id} 已从 server 映射表注销")
             if self.stop_event:
                 self.stop_event.set()
 

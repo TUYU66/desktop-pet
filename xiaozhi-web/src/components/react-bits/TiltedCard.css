@@ -1,0 +1,11 @@
+.react-bits-tilted-card, .react-bits-tilted-card-body { display: block; }
+.react-bits-tilted-card { width: 100%; }
+
+@media (hover: hover) and (pointer: fine) {
+  .react-bits-tilted-card { perspective: 760px; }
+  .react-bits-tilted-card-body { transition: transform 260ms cubic-bezier(.2, .75, .3, 1); }
+  .react-bits-tilted-card[data-tilted] > .react-bits-tilted-card-body {
+    transform: rotateX(var(--tilt-x)) rotateY(var(--tilt-y)) scale(1.025);
+    transition-duration: 140ms;
+  }
+}

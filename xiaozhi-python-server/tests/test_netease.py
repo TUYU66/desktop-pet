@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock, patch
+from core.conversation.growth import companion_activity, record_listen
 from core.music.netease import NeteaseClient, split_song_name, song_query, track_info
 from core.music import MusicPlayer
 from core.music.conversation import parse_control
@@ -39,6 +40,18 @@ class AccountTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row['id'] for row in page['items']], ['netease:1'])
         self.assertEqual(page['nextOffset'], 3)
         self.assertFalse(page['hasMore'])
+
+    async def test_keyword_search_uses_platform_ranking_and_raw_page_cursor(self):
+        self.client.call.return_value = dict(code=200, result=dict(songCount=35, songs=[song(3), song(1)]))
+        for query in ('周杰伦', '晴天', '晴天 周杰伦'):
+            page = await self.client.search(query=query, offset=30)
+            self.client.call.assert_awaited_with('cloudsearch', keywords=query, type=1, limit=30, offset=30)
+            self.assertEqual([row['id'] for row in page['items']], ['netease:3', 'netease:1'])
+            self.assertEqual(page['nextOffset'], 32)
+            self.assertTrue(page['hasMore'])
+        for invalid in (' ', 'x' * 101):
+            with self.assertRaises(ValueError):
+                await self.client.search(query=invalid)
 
     async def test_song_name_only_keeps_different_artists(self):
         self.client.call.return_value = dict(code=200, result=dict(songCount=3,
@@ -190,6 +203,63 @@ class TwoPlayerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.music.close()
         self.patch_client.stop(); self.patch_ffmpeg.stop(); self.temp.cleanup()
+
+    async def test_focus_player_is_limited_to_selected_playlist(self):
+        from core.conversation.workspace_mode import WorkspaceMode
+        workspace = WorkspaceMode({"pet": self.conn}, Path(self.temp.name)/"mode.json")
+        await workspace.select("study")
+        await workspace.study("light_playlist", playlist="90")
+        self.conn.local_music = self.music
+        self.conn.server = NS(workspace_mode=workspace)
+        with self.assertRaises(ValueError):
+            await self.music.command('play', source='netease', playlist_id='91', study_playlist='90')
+        before_playback = await self.music.command('mode', mode='shuffle', after_sentence='voice')
+        self.assertEqual(before_playback['studyPlaybackMode'], 'shuffle')
+        self.assertEqual((await workspace.study())['playbackMode'], 'shuffle')
+        await self.music.command('mode', mode='sequence', after_sentence='voice')
+        await self.music.command('play', source='netease', playlist_id='90', study_playlist='90')
+        await asyncio.sleep(0)
+        for action in ('next','previous','pause','resume'):
+            await self.music.command(action, source='netease', study_playlist='90')
+            await asyncio.sleep(0)
+        for mode in ('shuffle', 'single', 'sequence'):
+            status = await self.music.command('mode', source='netease', mode=mode, study_playlist='90')
+            self.assertEqual((workspace.state['mode'], status['playlistId'], status['mode']), ('study','90',mode))
+
+    async def test_study_voice_and_web_share_bound_queue(self):
+        workspace = NS(state={"mode":"study", "revision":3}, lock=asyncio.Lock(),
+                       study=AsyncMock(return_value={"lightPlaylist":"90", "status":"running"}))
+        self.conn.server = NS(workspace_mode=workspace)
+        self.conn.session_id = 'pet'
+        await self.music.command('play', after_sentence='voice')
+        await self.music.command('play', source='netease', playlist_id='90',
+                                 study_playlist='90', track_id='netease:2')
+        self.assertEqual(self.music.track['id'], 'netease:2')
+        self.assertEqual(self.music.online_playlist_id, '90')
+        self.client.playlist_songs = AsyncMock(return_value={'items':[
+            {'id':'netease:1', 'title':'窗边小雨', 'artist':'示例'}], 'hasMore':False, 'nextOffset':1})
+        await self.music.command('play', name='窗边小雨', after_sentence='voice')
+        self.assertEqual(self.music.track['id'], 'netease:1')
+        self.client.playlist_songs = AsyncMock(return_value={'items':[], 'hasMore':False, 'nextOffset':0})
+        for status, notice in (('running', '切换后会暂停计时。'), ('paused', '专注计时已暂停。'), ('ready', '')):
+            with self.subTest(status=status):
+                workspace.study.return_value['status'] = status
+                with self.assertRaises(ValueError) as error:
+                    await self.music.command('play', name='《未绑定的曲目》', after_sentence='voice')
+                self.assertEqual(str(error.exception), f'当前歌单里没有这首歌。{notice}要切到音乐模式播放吗？')
+        self.assertEqual(workspace.state['mode'], 'study')
+        self.assertEqual(self.conn.study_song_offer[3]['title'], '未绑定的曲目')
+
+    async def test_study_local_library_volume_and_playback(self):
+        self.conn.server = NS(workspace_mode=NS(state={"mode":"study"}, lock=asyncio.Lock(),
+            study=AsyncMock(return_value={"lightPlaylist":"local"})))
+        await self.music.command('volume', source='local', volume=35, study_playlist='local')
+        state = await self.music.command('play', source='local', mode='single', study_playlist='local')
+        self.assertEqual((state['source'], state['volume'], state['mode']), ('local', 35, 'single'))
+        with self.assertRaises(ValueError):
+            await self.music.command('play', source='netease', playlist_id='90', study_playlist='local')
+        await self.music.command('volume', source='local', volume=0, study_playlist='local')
+        self.assertEqual(self.music.volume, 0)
 
     async def test_switch_resume_keeps_independent_positions_volumes_and_modes(self):
         await self.music.command('play', source='local')
@@ -354,7 +424,7 @@ class TwoPlayerTests(unittest.IsolatedAsyncioTestCase):
             finally: cancelled.append(value)
         self.client.track.side_effect = stuck
         wait_for = asyncio.wait_for
-        with patch('core.music.playback.asyncio.wait_for', side_effect=lambda operation, timeout: wait_for(operation, timeout=.01)):
+        with patch('core.music.playback.asyncio.wait_for', new=lambda operation, timeout: wait_for(operation, timeout=.01)):
             with self.assertRaisesRegex(ValueError, '音乐操作超时'):
                 await self.music.command('play', source='netease', track_id='netease:1')
         self.assertEqual(cancelled, ['netease:1'])
@@ -488,7 +558,7 @@ class TwoPlayerTests(unittest.IsolatedAsyncioTestCase):
             finally: cancelled.append(True)
         self.client.find_playlists = AsyncMock(side_effect=stuck)
         wait_for = asyncio.wait_for
-        with patch('core.music.playback.asyncio.wait_for', side_effect=lambda operation, timeout: wait_for(operation, timeout=.01)):
+        with patch('core.music.playback.asyncio.wait_for', new=lambda operation, timeout: wait_for(operation, timeout=.01)):
             with self.assertRaisesRegex(ValueError, '歌单超时'):
                 await self.music.command('play', playlist_kind='liked')
         self.assertEqual(cancelled, [True])
@@ -564,7 +634,8 @@ class TwoPlayerTests(unittest.IsolatedAsyncioTestCase):
         await self.music.command('pause')
         status = await self.music.command('seek', source='netease', track_id='netease:1', position=269)
         self.assertEqual(status['state'], 'paused')
-        self.assertAlmostEqual(status['position'], 268.85)
+        self.assertAlmostEqual(self.music.position, 268.85)
+        self.assertEqual(status['position'], round(self.music.position, 1))
         self.assertIsNone(self.music.task)
 
     async def test_chat_prefers_local_song_even_while_online_music_is_active(self):
@@ -694,18 +765,25 @@ class TwoPlayerTests(unittest.IsolatedAsyncioTestCase):
         def decoder(*args, **kwargs):
             return NS(stdout=NS(readexactly=AsyncMock(side_effect=[b'\0'*2880]*4+[asyncio.IncompleteReadError(b'',2880)])),
                 returncode=0, wait=AsyncMock(return_value=0), communicate=AsyncMock(return_value=(b'',b'')))
+        self.client.tracks['netease:1']['durationMs'] = 240  # Four decoded 60 ms frames.
         self.client.play_url = AsyncMock(return_value='https://m.music.126.net/test.mp3')
         self.client.lyrics = lyric_provider or AsyncMock(return_value=lyric_data or {})
+        ledger = Path(self.temp.name) / 'growth.sqlite3'
         with patch('core.music.playback.asyncio.create_subprocess_exec', new=AsyncMock(side_effect=decoder)), \
-                patch('core.music.playback.local_details', new=AsyncMock(return_value=dict(durationMs=60000, **(lyric_data or {})))), \
-                patch.dict('sys.modules', {'opuslib_next':NS(Encoder=lambda *args:NS(encode=lambda *args:b'opus'), APPLICATION_AUDIO=1)}), \
+                patch('core.music.playback.local_details', new=AsyncMock(return_value=dict(durationMs=240, **(lyric_data or {})))), \
                 patch('core.handle.sendAudioHandle.sendAudio', new=AsyncMock()), \
                 patch('core.handle.sendAudioHandle.send_tts_message', new=AsyncMock()) as captions, \
                 patch('core.handle.sendAudioHandle._wait_for_audio_completion', new=AsyncMock(side_effect=completed)), \
+                patch('core.music.listening.record_listen', side_effect=lambda key, at: record_listen(key, at, ledger)), \
                 patch('core.conversation.standby.begin_interaction'), \
                 patch('core.conversation.standby.enter_standby', new=AsyncMock()):
-            await asyncio.wait_for(MusicPlayer.run(self.music), 1)
-        self.assertEqual(len(played), 2)
+            # Keep the audio handlers imported when patch.dict restores sys.modules.
+            encoder = NS(encode=lambda *args: b'opus')
+            opus = NS(Encoder=Mock(return_value=encoder), APPLICATION_AUDIO=1)
+            with patch.dict('sys.modules', {'opuslib_next': opus}):
+                await asyncio.wait_for(MusicPlayer.run(self.music), 1)
+        self.assertEqual(len(played), 2, self.music.error)
+        self.assertEqual(companion_activity(path=ledger)['songs'], 1)
         self.assertEqual(played[0], played[1])
         self.assertEqual(self.music.position, 0)
         self.assertFalse(self.conn.chat_lock.locked())
@@ -748,12 +826,11 @@ class TwoPlayerTests(unittest.IsolatedAsyncioTestCase):
                 cancelled.append(value)
         calls = await self.repeat_twice('netease', lyric_provider=AsyncMock(side_effect=slow_lyrics))
         self.assertEqual(cancelled, ['netease:1']*2)
-        self.assertTrue(all(call.args[2].startswith('正在播放：') for call in calls))
+        self.assertTrue(all(call.args[2] == '歌词加载中…' for call in calls))
 
     async def test_lyric_failure_keeps_audio_playing_with_song_caption(self):
         calls = await self.repeat_twice('netease', lyric_provider=AsyncMock(side_effect=ValueError('歌词超时')))
-        self.assertEqual(len(calls), 2)
-        self.assertTrue(all(call.args[2].startswith('正在播放：') for call in calls))
+        self.assertEqual([call.args[2] for call in calls], ['歌词加载中…', '暂无同步歌词'] * 2)
 
 
 class OnlineVoiceTests(unittest.TestCase):
@@ -782,7 +859,7 @@ class OnlineSearchReplyTests(unittest.IsolatedAsyncioTestCase):
                 patch('core.reporting.chat_reports.enqueue_tts_report', Mock()):
             handled, answer = await handle_input(conn, '网易云搜索周杰伦的晴天', web=True)
         self.assertTrue(handled)
-        self.assertIn('周杰伦的晴天', answer)
+        self.assertIn('周杰伦的《晴天》', answer)
         self.assertNotIn('叶惠美', answer)
 
 

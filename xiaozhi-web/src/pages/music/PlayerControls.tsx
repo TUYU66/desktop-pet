@@ -1,8 +1,11 @@
-import { Button, Select, Slider, Space } from 'antd';
-import { CustomerServiceOutlined, PauseCircleOutlined, PlayCircleOutlined, StepBackwardOutlined, StepForwardOutlined, StopOutlined } from '@ant-design/icons';
-import { useEffect, useRef, useState } from 'react';
+import { usePlaybackSeconds } from './usePlaybackSeconds';
+import { Button, Slider, Space } from 'antd';
+import { PauseOutlined, CaretRightFilled, StepBackwardOutlined, StepForwardOutlined } from '@ant-design/icons';
+import { useEffect, useState } from 'react';
+import BlurText from '../../components/react-bits/BlurText';
 import LyricsPanel from './LyricsPanel';
-import { albumCover } from './lyrics';
+import { ModePicker, PetArtwork, PlaybackSparks } from './PlayerPresentation';
+import PlaybackTimeline from './PlaybackTimeline';
 
 export type Source = 'local' | 'netease';
 export type PlaybackMode = 'sequence' | 'shuffle' | 'single';
@@ -11,61 +14,41 @@ export type PlayerState = { state: string; trackId: string | null; name: string;
 export type Status = PlayerState & { source?: Source; players?: Record<Source, PlayerState> };
 export const labels: Record<string, string> = { stopped: '已停止', loading: '准备播放', playing: '正在播放', paused: '已暂停', error: '播放失败' };
 export type Control = (action: string, source: Source, trackId?: string, volume?: number, mode?: PlaybackMode, position?: number) => Promise<void>;
-const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
-export default function PlayerControls({ source, state, deviceId, busy, canCancel = false, canStart, control }:
-  { source: Source; state?: PlayerState; deviceId: string; busy: boolean; canCancel?: boolean; canStart: boolean; control: Control }) {
+export default function PlayerControls({ source, state, deviceId, connectionUnknown, busy, preparing, canCancel = false, canStart, control }:
+  { source: Source; state?: PlayerState; deviceId: string; connectionUnknown: boolean; busy: boolean; preparing: boolean; canCancel?: boolean; canStart: boolean; control: Control }) {
   const [volumeDraft, setVolumeDraft] = useState<number | null>(null);
-  const [seekDraft, setSeekDraft] = useState<number | null>(null);
-  const [seconds, setSeconds] = useState(state?.position || 0);
-  const [coverFailed, setCoverFailed] = useState(false);
-  const seekTarget = useRef<{ trackId: string; deviceId: string; source: Source } | undefined>(undefined);
+  const seconds = usePlaybackSeconds(state);
   useEffect(() => { setVolumeDraft(null); }, [deviceId, state?.volume]);
-  const playing = state?.state === 'playing' || state?.state === 'loading';
-  const duration = (state?.durationMs || 0) / 1000;
-  useEffect(() => {
-    const at = performance.now(), position = state?.position || 0;
-    const update = () => setSeconds(Math.min(duration || Infinity, position + (state?.state === 'playing' ? (performance.now()-at)/1000 : 0)));
-    update(); const timer = setInterval(update, 200); return () => clearInterval(timer);
-  }, [state, duration]);
-  useEffect(() => { seekTarget.current = undefined; setSeekDraft(null); }, [state?.trackId, deviceId, source]);
-  useEffect(() => { setCoverFailed(false); }, [state?.cover, state?.trackId, deviceId, source]);
-  const cover = !coverFailed && albumCover(state?.cover);
-  return <div className={`music-player-details${state?.state === 'playing' ? ' is-playing' : ''}`}><section className="music-player" aria-label={source === 'local' ? '本地歌曲播放控制' : '网易云播放控制'}>
-    <div className="music-artwork" key={`${source}:${state?.trackId || 'empty'}`}>
-    {cover ? <img className="music-album-cover" src={cover} alt={`${state?.album || state?.title || '歌曲'}专辑封面`} referrerPolicy="no-referrer" onError={() => setCoverFailed(true)} /> :
-      <div className={`music-disc ${playing ? 'is-playing' : ''}`} aria-hidden="true"><CustomerServiceOutlined /></div>}
-    <span className="music-artwork-note note-first" aria-hidden="true">♪</span><span className="music-artwork-note note-second" aria-hidden="true">♫</span>
+  const loadingPlayback = preparing || state?.state === 'loading';
+  const canPause = loadingPlayback || state?.state === 'playing';
+  const playLabel = loadingPlayback ? '取消播放准备' : canPause ? '暂停' : state?.trackId ? state.state === 'stopped' ? '重新播放' : '继续播放' : '播放';
+  const trackTitle = state?.title || state?.name;
+  return <div className="music-player-details"><section className="music-player" aria-label={source === 'local' ? '本地歌曲播放控制' : '网易云播放控制'}>
+    <div className="music-artwork">
+      <PetArtwork player={state} tilted />
     </div>
-    <div className="music-current"><span className="music-playback-label">{state?.state === 'playing' && <span className="music-equalizer" aria-hidden="true"><i /><i /><i /><i /></span>}{deviceId ? labels[state?.state || 'stopped'] : '设备未连接'}{state?.trackId ? ` · ${source === 'local' ? '本地歌曲' : '网易云'}` : ''}</span>
-      <h2>{state?.title || state?.name || '选一首喜欢的歌'}</h2>
-      <p>{state?.name ? `${state.artist || '未知演唱者'}${state.album ? ' · '+state.album : ''}` : '选择下方歌曲，在桌面宠物上播放'}</p>
-      {state?.trackId && <div className="music-timeline">
-        <Slider ariaLabelForHandle="歌曲播放进度" min={0} max={duration || 1} step={.1} value={seekDraft ?? Math.min(seconds, duration || 1)}
-          disabled={busy || !deviceId || !duration || state.state === 'loading'} tooltip={{ formatter: value => clock(value || 0) }}
-          onChange={value => { if (!seekTarget.current && state.trackId) seekTarget.current = { trackId: state.trackId, deviceId, source }; setSeekDraft(value); }} onChangeComplete={async value => {
-            const target = seekTarget.current; seekTarget.current = undefined;
-            if (!target || target.deviceId !== deviceId || target.trackId !== state.trackId || target.source !== source) { setSeekDraft(null); return; }
-            await control('seek', source, target.trackId, undefined, undefined, value); setSeekDraft(null);
-          }} />
-        <div><span>{clock(seekDraft ?? seconds)}</span><span>{duration ? clock(duration) : '时长读取中'}</span></div>
-      </div>}
-      <Space wrap>
-        <Button aria-label="上一首" icon={<StepBackwardOutlined />} disabled={busy || !deviceId || !state?.trackId} onClick={() => void control('previous', source)} />
-        <Button type="primary" size="large" disabled={busy && !(playing && canCancel) || !deviceId || (!state?.trackId && !canStart)}
-          icon={playing ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
-          onClick={() => void control(playing ? 'pause' : state?.trackId ? 'resume' : 'play', source)}>
-          {playing ? '暂停' : state?.trackId ? state.state === 'stopped' ? '重新播放' : '继续播放' : '播放'}</Button>
-        <Button aria-label="下一首" icon={<StepForwardOutlined />} disabled={busy || !deviceId || !state?.trackId} onClick={() => void control('next', source)} />
-        <Button icon={<StopOutlined />} disabled={busy && !canCancel || !deviceId} onClick={() => void control('stop', source)}>停止</Button>
-      </Space>
+    <div className="music-current">{deviceId && <span className="music-playback-label">{state?.state === 'playing' && <span className="music-equalizer" aria-hidden="true"><i /><i /><i /><i /></span>}{labels[state?.state || 'stopped']}{state?.trackId ? ` · ${source === 'local' ? '本地歌曲' : '网易云'}` : ''}</span>}
+      <h2>{!deviceId ? connectionUnknown ? '连接状态待确认' : '设备未连接'
+        : trackTitle && state?.trackId ? <BlurText key={`${state.trackId}:${trackTitle}`} text={trackTitle} />
+        : trackTitle || '选一首喜欢的歌'}</h2>
+      <p>{deviceId ? state?.name ? `${state.artist || '未知演唱者'}${state.album ? ' · '+state.album : ''}` : '选择下方歌曲，在桌面宠物上播放' : connectionUnknown ? '刷新音乐空间可重新检查连接。' : '连接桌面宠物后播放'}</p>
+      {state?.trackId && <PlaybackTimeline state={state} deviceId={deviceId} source={source}
+        seconds={seconds} disabled={busy || loadingPlayback}
+        onSeek={(trackId, position) => control('seek', source, trackId, undefined, undefined, position)} />}
+      <PlaybackSparks><Space wrap className="library-transport">
+        <Button data-playback-control aria-label="上一首" icon={<StepBackwardOutlined />} disabled={busy || !deviceId || !state?.trackId} onClick={() => void control('previous', source)} />
+        <Button data-playback-control type="primary" shape="circle" size="large" aria-label={playLabel} title={playLabel}
+          disabled={busy && !(canPause && canCancel) || !deviceId || (!canPause && !state?.trackId && !canStart)}
+          icon={canPause ? <PauseOutlined /> : <CaretRightFilled />}
+          onClick={() => void control(canPause ? 'pause' : state?.trackId ? 'resume' : 'play', source)} />
+        <Button data-playback-control aria-label="下一首" icon={<StepForwardOutlined />} disabled={busy || !deviceId || !state?.trackId} onClick={() => void control('next', source)} />
+      </Space></PlaybackSparks>
       {state?.error && <p role="alert" className="music-error">{state.error}</p>}
     </div>
     <div className="music-device">
-      <label htmlFor={`music-mode-${source}`}>播放模式</label>
-      <Select id={`music-mode-${source}`} aria-label="播放模式" value={state?.mode || 'sequence'} disabled={busy || !deviceId}
-        options={[{ value: 'sequence', label: '顺序播放' }, { value: 'shuffle', label: '随机播放' }, { value: 'single', label: '单曲循环' }]}
-        onChange={mode => void control('mode', source, undefined, undefined, mode)} />
+      <span>播放模式</span>
+      <ModePicker value={state?.mode} disabled={busy || !deviceId} onChange={mode => void control('mode', source, undefined, undefined, mode)} />
       <label id={`music-volume-${source}`}>音乐音量 · {volumeDraft ?? state?.volume ?? 70}%</label>
       <Slider ariaLabelledByForHandle={`music-volume-${source}`} min={0} max={100} value={volumeDraft ?? state?.volume ?? 70}
         disabled={busy || !deviceId} onChange={setVolumeDraft} onChangeComplete={async value => {

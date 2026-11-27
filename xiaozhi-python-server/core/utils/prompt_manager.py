@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from core.transport.connection import ConnectionHandler
 from config.logger import setup_logging
 from core.weather.context import forecast_context
+from core.conversation.personality import role_prompt
 from jinja2 import Template
 
 TAG = __name__
@@ -104,27 +105,8 @@ class PromptManager:
             self.logger.bind(tag=TAG).error(f"加载提示词模板失败: {e}")
 
     def get_quick_prompt(self, user_prompt: str, device_id: str = None) -> str:
-        """快速获取系统提示词（使用用户配置）"""
-        device_cache_key = f"device_prompt:{device_id}"
-        cached_device_prompt = self.cache_manager.get(
-            self.CacheType.DEVICE_PROMPT, device_cache_key
-        )
-        if cached_device_prompt is not None:
-            self.logger.bind(tag=TAG).debug(f"使用设备 {device_id} 的缓存提示词")
-            return cached_device_prompt
-        else:
-            self.logger.bind(tag=TAG).debug(
-                f"设备 {device_id} 无缓存提示词，使用传入的提示词"
-            )
-
-        # 使用传入的提示词并缓存（如果有设备ID）
-        if device_id:
-            device_cache_key = f"device_prompt:{device_id}"
-            self.cache_manager.set(self.CacheType.DEVICE_PROMPT, device_cache_key, user_prompt)
-            self.logger.bind(tag=TAG).debug(f"设备 {device_id} 的提示词已缓存")
-
-        self.logger.bind(tag=TAG).info(f"使用快速提示词: {user_prompt[:50]}...")
-        return user_prompt
+        """Render the current profile immediately, including after an idle config reload."""
+        return self.build_enhanced_prompt(user_prompt, device_id)
 
     def _get_current_time_info(self) -> tuple:
         """获取当前时间信息"""
@@ -232,6 +214,7 @@ class PromptManager:
         self, user_prompt: str, device_id: str, client_ip: str = None, *args, **kwargs
     ) -> str:
         """构建增强的系统提示词"""
+        user_prompt = role_prompt(self.config, user_prompt)
         if not self.base_prompt_template:
             return user_prompt
 
@@ -239,22 +222,7 @@ class PromptManager:
             # 获取最新的时间信息（不缓存）
             today_date, today_weekday, lunar_date = self._get_current_time_info()
 
-            # 获取缓存的上下文信息
-            local_address = ""
-            weather_info = ""
-
-            if client_ip:
-                # 获取位置信息（从全局缓存）
-                local_address = (
-                    self.cache_manager.get(self.CacheType.LOCATION, client_ip) or ""
-                )
-
-                # 获取天气信息（从全局缓存）
-                if local_address:
-                    weather_info = (
-                        self.cache_manager.get(self.CacheType.WEATHER, local_address)
-                        or ""
-                    )
+            local_address = (self.cache_manager.get(self.CacheType.LOCATION, client_ip) or "") if client_ip else ""
 
             # 天气背景始终读取默认城市，与 IP 位置信息分开。
             weather_city = str(self.config.get("plugins", {}).get("get_weather", {}).get("default_location") or "").strip()
@@ -287,10 +255,6 @@ class PromptManager:
                 language=language,
                 *args,
                 **kwargs,
-            )
-            device_cache_key = f"device_prompt:{device_id}"
-            self.cache_manager.set(
-                self.CacheType.DEVICE_PROMPT, device_cache_key, enhanced_prompt
             )
             self.logger.bind(tag=TAG).info(
                 f"构建增强提示词成功，长度: {len(enhanced_prompt)}"

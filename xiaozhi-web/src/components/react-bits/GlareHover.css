@@ -1,0 +1,25 @@
+.react-bits-glare-hover { display: none; }
+
+@media (hover: hover) and (pointer: fine) {
+  .react-bits-glare-hover {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: block;
+    overflow: hidden;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  .react-bits-glare-hover-band {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    background: linear-gradient(110deg,
+      transparent 30%,
+      rgb(255 255 255 / 10%) 42%,
+      rgb(255 255 255 / 55%) 49%,
+      color-mix(in srgb, var(--mode-accent, #7953b1) 24%, transparent) 53%,
+      transparent 67%);
+  }
+}

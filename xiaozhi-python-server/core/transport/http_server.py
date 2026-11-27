@@ -2,10 +2,8 @@ import asyncio
 from aiohttp import web
 from config.logger import setup_logging
 from core.api.ota_handler import OTAHandler
-from core.api.vision_handler import VisionHandler
 from core.api.device_command_handler import DeviceCommandHandler
 from core.api.chat_handler import ChatHandler
-from core.api.volume_handler import VolumeHandler
 from core.api.device_panel_handler import DevicePanelHandler
 from core.api.calibration_handler import CalibrationHandler
 from core.api.tuning_handler import TuningHandler
@@ -21,14 +19,52 @@ TAG = __name__
 
 
 class SimpleHttpServer:
+    async def mode(self, request):
+        from core.conversation.workspace_mode import StudyExitRequired
+        workspace = self.ws_server.workspace_mode
+        if request.method == "GET":
+            return web.json_response({"code": 0, "data": workspace.snapshot()})
+        try:
+            body = await request.json()
+            await workspace.select(body.get("mode") if isinstance(body, dict) else None, announce=True, confirmation=body.get("confirmation") if isinstance(body, dict) else None)
+            return web.json_response({"code": 0, "data": workspace.snapshot()})
+        except StudyExitRequired as required:
+            return web.json_response({"code": 0, "data": {"confirmation": required.confirmation, "prompt": str(required)}})
+        except ValueError as error:
+            return web.json_response({"code": 400, "msg": str(error)}, status=400)
+
+    async def study(self, request):
+        from core.conversation.study import TIMER_ACTIONS
+        workspace = self.ws_server.workspace_mode
+        try:
+            if request.method == "GET":
+                session = await workspace.study()
+            else:
+                body = await request.json()
+                if not isinstance(body, dict) or not isinstance(body.get("sessionId"), str) or body.get("action") not in (*TIMER_ACTIONS, "break_interval", "light_playlist", "playback_mode"):
+                    raise ValueError("专注操作无效")
+                session = await workspace.study(body["action"], body["sessionId"], body.get("breakMinutes"), body.get("playlistId"), body.get("reminderText"), body.get("playbackMode"))
+            return web.json_response({"code": 0, "data": session})
+        except ValueError as error:
+            return web.json_response({"code": 400, "msg": str(error)}, status=400)
+
+    async def growth(self, request):
+        from core.conversation.growth import snapshot, sync_reminder_awards
+        await sync_reminder_awards()
+        return web.json_response({"code": 0, "data": await asyncio.to_thread(snapshot)})
+
+    async def companion_activity(self, request):
+        from core.conversation.growth import companion_activity
+
+        return web.json_response({"code": 0, "data": await asyncio.to_thread(companion_activity)})
+
     def __init__(self, config: dict, ws_server=None):
         self.config = config
+        self.ws_server = ws_server
         self.logger = setup_logging()
         self.ota_handler = OTAHandler(config)
-        self.vision_handler = VisionHandler(config)
         self.device_command_handler = DeviceCommandHandler(config, ws_server)
         self.chat_handler = ChatHandler(config, ws_server)
-        self.volume_handler = VolumeHandler(ws_server)
         self.device_panel_handler = DevicePanelHandler(ws_server)
         self.calibration_handler = CalibrationHandler(ws_server)
         self.tuning_handler = TuningHandler(ws_server)
@@ -76,22 +112,23 @@ class SimpleHttpServer:
                         web.get("/xiaozhi/ota/download/{filename}", self.ota_handler.handle_download),
                         web.options("/xiaozhi/ota/download/{filename}", self.ota_handler.handle_options),
                         # 视觉分析
-                        web.get("/mcp/vision/explain", self.vision_handler.handle_get),
-                        web.post("/mcp/vision/explain", self.vision_handler.handle_post),
-                        web.options("/mcp/vision/explain", self.vision_handler.handle_options),
                         # 设备控制 API
                         web.get("/xiaozhi/device/wake-word/status", self.wake_word_sync.status),
                         web.post("/xiaozhi/device/calibration", self.calibration_handler.handle),
                         web.get("/xiaozhi/device/tuning", self.tuning_handler.handle),
                         web.post("/xiaozhi/device/tuning", self.tuning_handler.handle),
                         web.get("/xiaozhi/device/panel", self.device_panel_handler.handle),
+                        web.get("/xiaozhi/device/growth", self.growth),
+                        web.get("/xiaozhi/device/companion-experience", self.companion_activity),
+                        web.get("/xiaozhi/device/mode", self.mode),
+                        web.get("/xiaozhi/device/study", self.study),
+                        web.post("/xiaozhi/device/study", self.study),
+                        web.put("/xiaozhi/device/mode", self.mode),
                         web.get("/xiaozhi/device/esp32-ota", self.esp32_ota_handler.handle),
                         web.post("/xiaozhi/device/esp32-ota", self.esp32_ota_handler.handle),
                         web.get("/xiaozhi/device/stm32-ota", self.stm32_ota_handler.handle),
                         web.post("/xiaozhi/device/stm32-ota", self.stm32_ota_handler.handle),
                         web.post("/xiaozhi/device/panel", self.device_panel_handler.handle),
-                        web.get("/xiaozhi/device/volume", self.volume_handler.handle),
-                        web.put("/xiaozhi/device/volume", self.volume_handler.handle),
                         web.post("/xiaozhi/device/command", self.device_command_handler.handle_command),
                         web.post("/xiaozhi/config/reload", self.device_command_handler.handle_reload),
                         web.get("/xiaozhi/device/list", self.device_command_handler.handle_list_devices),

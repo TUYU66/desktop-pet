@@ -121,17 +121,10 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('新增1条', await explicit)
 
     async def test_real_chat_entry_reaches_llm_before_memory_finishes(self):
-        # Execute the actual method without loading device/audio native libraries.
-        import ast, copy, queue, sys, time, uuid
-        from core.utils.dialogue import Message, Dialogue, saved_memory_recall_answer
-        source = Path(__file__).resolve().parents[1] / 'core/conversation/engine.py'
-        tree = ast.parse(source.read_text(encoding='utf-8'))
-        method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == '_chat')
-        namespace = dict(asyncio=asyncio, copy=copy, time=time, uuid=uuid, Message=Message,
-                         TTSMessageDTO=lambda **kw: kw, SentenceType=SimpleNamespace(FIRST='first'),
-                         ContentType=SimpleNamespace(ACTION='action'), TAG='test',
-                         saved_memory_recall_answer=saved_memory_recall_answer)
-        exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), 'exec'), namespace)
+        import queue
+        from core.conversation.engine import ConversationEngine
+        from core.utils.dialogue import Dialogue
+
         gate = asyncio.Event()
         provider = MemoryProvider({})
         provider.role_id = 'role'
@@ -142,12 +135,14 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             return SaveResult('skipped')
         provider._process = AsyncMock(side_effect=save)
         conn = SimpleNamespace(memory=provider, loop=asyncio.get_running_loop(), session_id='s',
-                               dialogue=Dialogue(), config={}, intent_type='none', logger=Mock(),
+                               dialogue=Dialogue(), config={}, intent_type='none', logger=Mock(), client_abort=False,
                                tts=SimpleNamespace(tts_text_queue=queue.Queue()),
                                llm=SimpleNamespace(response=Mock(side_effect=RuntimeError('stop at model boundary'))))
-        with patch.dict(sys.modules, {'core.reminders.conversation': SimpleNamespace(handle_sync=lambda *_: False)}), \
+        with patch('core.reminders.conversation.handle_sync', return_value=False), \
+             patch('core.web_search.service.LOOKUP_MODES', ()), \
+             patch('core.device.context.context_for_turn', return_value=None), \
              patch('core.providers.memory.memory_v2.background.get_queue', return_value=self.queue):
-            await asyncio.wait_for(asyncio.to_thread(namespace['_chat'], conn, '我喜欢阅读'), 1)
+            await asyncio.wait_for(asyncio.to_thread(ConversationEngine._chat, conn, '我喜欢阅读'), 1)
             conn.llm.response.assert_called_once()
             self.assertTrue(any(not task.done() for task in self.queue.tasks.values()))
             gate.set()

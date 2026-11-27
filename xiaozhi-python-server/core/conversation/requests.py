@@ -15,6 +15,7 @@ class WebChatRequest:
         self.cancellation = ChatCancellation(self.created + CHAT_TIMEOUT_SECONDS)
         self.worker_future = None
         self.reply_finished=asyncio.Event()
+        self.reply_outcome=None
         self.action_unconfirmed=False
         self.optional_followup=False
 
@@ -31,6 +32,8 @@ class WebChatRequest:
 
 
 def bind_sentence(conn):
+    from core.conversation.growth import bind_turn
+    bind_turn(conn, web=getattr(conn, 'chat_input_source', None) == 'web')
     record=getattr(conn,'web_chat_tracking',None)
     if record and getattr(conn,'chat_input_source',None)=='web' and record.status not in TERMINAL:
         record.sentence=conn.sentence_id
@@ -45,9 +48,10 @@ def finish_text_reply(conn):
 
 
 def _finish_reply(record):
-    record.update('unknown' if record.action_unconfirmed else 'server_done',
-                  '未确认底盘动作结果，请核实设备状态；不会自动重做'
-                  if record.action_unconfirmed else '回复处理已结束')
+    if record.action_unconfirmed:
+        record.update('unknown', '未确认底盘动作结果，请核实设备状态；不会自动重做')
+    else:
+        record.update(*(record.reply_outcome or ('server_done', '回复处理已结束')))
 
 
 def action_progress(conn, sentence, *, waiting, unconfirmed=False):
@@ -74,6 +78,8 @@ def response_progress(conn, sentence, finished=False):
 
 
 def response_error(conn, sentence, message='语音回复未完成，实际操作结果请核实；不会自动重做'):
+    if sentence and getattr(conn, 'growth_sentence', None) == sentence:
+        conn.growth_sentence = None
     record=getattr(conn,'web_chat_tracking',None)
     if sentence is not None and record and record.status not in TERMINAL and record.sentence==sentence and record.session==conn.session_id:
         # Invoked from TTS workers too; update only this bound request.

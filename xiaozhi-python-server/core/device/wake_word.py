@@ -7,6 +7,17 @@ import re
 import uuid
 
 
+def matches_wake_echo(recognized, wake_word):
+    if recognized == wake_word:
+        return True
+    if len(recognized) != len(wake_word) or not all(
+        re.fullmatch(r'[\u4e00-\u9fff]+', word) for word in (recognized, wake_word)
+    ):
+        return False
+    from pypinyin import lazy_pinyin, Style
+    return lazy_pinyin(recognized, style=Style.TONE3) == lazy_pinyin(wake_word, style=Style.TONE3)
+
+
 def prepare_word(word, pronunciation=''):
     if not isinstance(word, str) or (word and not re.fullmatch(r'[\u4e00-\u9fff]{3,8}', word)):
         raise ValueError('唤醒词请填写 3～8 个汉字，或留空关闭')

@@ -1,5 +1,12 @@
 """Short spoken prompts; device receipts remain unchanged for verification."""
 
+from core.conversation.personality import voice_line
+
+
+class ServiceReceipt(str):
+    """A spoken acknowledgement of an accepted service operation."""
+
+
 VOICE_STYLE = '''[对话表达]
 像日常聊天一样说话，用简短、自然的句子直接回应。打招呼就自然打招呼，不点评用户说得短，也不固定加调侃或反问。
 工具操作成功后，说清做了什么即可，不照读“已核实原创建、核实时状态、执行成功、原参数、回执、接口、版本”等流程用语。
@@ -25,7 +32,7 @@ def spoken_date(ms, reference_ms=None, *, include_seconds=False):
     return day + clock_text(clock_ms)
 
 
-def creation_feedback(result, body, reference_ms=None, *, checking=False, include_seconds=False):
+def creation_feedback(result, body, reference_ms=None, *, checking=False, include_seconds=False, conn=None):
     """Describe verified immutable creation and current state without recreating it."""
     from core.reminders.conversation import recurrence_text
     title = body['title']
@@ -47,9 +54,16 @@ def creation_feedback(result, body, reference_ms=None, *, checking=False, includ
     else:
         opening = f'之前安排在{when}的“{title}”提醒，'
     if status == 'scheduled':
-        return ('刚才那条已经存好了，' if checking else '好，') + f'{when}提醒你{title}。'
+        fallback = f'好，{when}提醒你{title}。'
+        if checking:
+            return f'刚才那条已经存好了，{when}提醒你{title}。'
+        return voice_line(conn, "reminder.created", fallback, when=when, title=title)
     if status == 'active':
-        return ('刚才的周期提醒已经存好了，' if checking else '好，') + f'{recurrence_text(body["recurrence"], at)}提醒你{title}。第一次是{when}。'
+        recurrence = recurrence_text(body["recurrence"], at)
+        fallback = '刚才的周期提醒已经存好了，' if checking else '好，'
+        fallback += f'{recurrence}提醒你{title}。'
+        line = fallback if checking else voice_line(conn, "reminder.created", fallback, when=recurrence, title=title)
+        return line + f'第一次是{when}。'
     detail = {
         'dispatching': '已经存好了，正在准备提醒你。',
         'awaiting_confirmation': '已经提醒过你了，收到就跟我说一声。',
@@ -65,23 +79,32 @@ def creation_feedback(result, body, reference_ms=None, *, checking=False, includ
     return opening + detail
 
 
-def music_feedback(action, result):
+def music_feedback(action, result, *, conn=None):
     from core.music import PLAYBACK_MODES
-    if action == 'volume': return f'好，音乐音量调到{result["volume"]}%。'
-    if action == 'pause': return '好，先暂停音乐。'
+    if action == 'volume':
+        volume = f'{result["volume"]}%'
+        return voice_line(conn, "music.volume", f'好，音乐音量调到{volume}。', volume=volume)
+    if action == 'pause':
+        return voice_line(conn, "music.pause", '好，先暂停音乐。')
     if action == 'stop': return '好，音乐停了。'
-    if action == 'mode': return '好，改成' + PLAYBACK_MODES[result['mode']] + '。'
+    if action == 'mode':
+        order = PLAYBACK_MODES[result['mode']]
+        return voice_line(conn, "music.mode", f'好，改成{order}。', order=order)
     title, artist = result.get('title', ''), result.get('artist', '')
     name = (artist+'的' if artist else '')+'《'+title+'》' if title else result.get('name', '')
+    line = voice_line(conn, f"music.{action}", None, track=name) if name and action in ('play', 'resume', 'next', 'previous') else None
     if result.get('playlistName') and action == 'play':
         mode = result.get('mode', 'sequence')
         lead = {'shuffle': '随机放', 'sequence': '按顺序放'}.get(mode, '放')
-        text = f'好，{lead}你的《{result["playlistName"]}》歌单，先听{name}。'
+        playlist = f'《{result["playlistName"]}》歌单'
+        text = line + f'接下来{lead}你的{playlist}。' if line else f'好，{lead}你的{playlist}，先听{name}。'
         return text + ('这首会单曲循环。' if mode == 'single' else '')
     if result.get('playlistArtist') and action == 'play':
-        return f'好，接下来放{result["playlistArtist"]}的歌，先听{("《"+title+"》") if title else name}。' + ('这首会单曲循环。' if result.get('mode') == 'single' else '')
+        selection = f'接下来放{result["playlistArtist"]}的歌'
+        text = line + selection + '。' if line else f'好，{selection}，先听{("《"+title+"》") if title else name}。'
+        return text + ('这首会单曲循环。' if result.get('mode') == 'single' else '')
     lead = {'next': '好，下一首放', 'previous': '好，上一首放', 'resume': '好，接着放'}.get(action, '好，接下来放')
-    return lead + name + '。' if name else '好，正在准备音乐。'
+    return line or (lead + name + '。' if name else '好，正在准备音乐。')
 
 
 def failure_feedback(raw):
@@ -175,3 +198,27 @@ def chassis_outcome(name, raw):
         ('self_chassis_turn_around','好，我转过身来啦。'):'好，转过来了。',
     }
     return known.get((name,raw),failure_feedback(raw))
+
+
+async def say(conn, text, standby=None, sentence_id=None, *, count_turn=True):
+    import uuid
+    from core.handle.sendAudioHandle import send_tts_message
+    from core.conversation.standby import begin_interaction, conversation_awake
+    from core.providers.tts.dto.dto import TTSMessageDTO, SentenceType, ContentType
+    begin_interaction(conn)
+    conn.sentence_id = sentence_id or str(uuid.uuid4())
+    if isinstance(text, ServiceReceipt):
+        from core.reporting.chat_reports import service_feedback
+        service_feedback(conn, conn.sentence_id)
+    from core.conversation.growth import bind_turn
+    tracking = getattr(conn, 'web_chat_tracking', None)
+    if count_turn:
+        bind_turn(conn, web=bool(tracking and tracking.sentence == conn.sentence_id))
+    conn.task_followup_sentence = conn.sentence_id
+    conn.return_to_standby = not conversation_awake(conn) if standby is None else standby
+    conn.client_abort = False
+    conn.client_is_speaking = True
+    await send_tts_message(conn, 'start')
+    for kind, content in ((SentenceType.FIRST, None), (SentenceType.MIDDLE, text), (SentenceType.LAST, None)):
+        conn.tts.tts_text_queue.put(TTSMessageDTO(sentence_id=conn.sentence_id, sentence_type=kind,
+            content_type=ContentType.TEXT if content else ContentType.ACTION, content_detail=content))

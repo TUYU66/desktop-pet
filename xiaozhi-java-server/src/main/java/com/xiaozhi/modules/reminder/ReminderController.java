@@ -3,9 +3,11 @@ package com.xiaozhi.modules.reminder;
 import com.xiaozhi.common.result.Result;
 import com.xiaozhi.modules.security.config.CurrentUser;
 import com.xiaozhi.modules.user.entity.UserEntity;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.Callable;
 
@@ -51,9 +53,6 @@ public class ReminderController {
     @PostMapping("/{id}/actions") public Mono<Result<Reminder>> act(@CurrentUser UserEntity user,@PathVariable String id,@RequestBody Map<String,Object> body) {
         return run(user,()->actionBody(user.getId(),id,body));
     }
-    @PostMapping("/{id}/presented") public Mono<Result<Reminder>> presented(@CurrentUser UserEntity user,@PathVariable String id,@RequestBody Map<String,Object> body) {
-        return run(user,()->store.start(user.getId(),id,number(body,"dueAt"),null,System.currentTimeMillis()));
-    }
     @DeleteMapping("/{id}") public Mono<Result<String>> deleteHistory(@CurrentUser UserEntity user,@PathVariable String id,@RequestParam long version) {
         return run(user,()->{ store.deleteHistory(user.getId(),id,version,System.currentTimeMillis()); return "记录已删除"; });
     }
@@ -83,6 +82,11 @@ public class ReminderController {
             result.put("unansweredCount",store.unansweredForDevice(user.getId(),deviceId));
             return result;
         });
+    }
+    @GetMapping("/internal/growth-awards")
+    public Mono<Result<List<ReminderStore.GrowthAward>>> growthAwards(@CurrentUser UserEntity user,
+            @RequestParam(defaultValue="1970-01-01") @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate since) {
+        return run(user, () -> store.growthAwards(user.getId(), since));
     }
     @PostMapping("/internal/commands") public Mono<Result<Object>> command(@CurrentUser UserEntity user,@RequestBody Map<String,Object> body) {
         return run(user,()->{

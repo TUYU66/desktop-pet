@@ -1,4 +1,5 @@
 export const avatarColors = ['blue', 'mint', 'peach', 'lilac'] as const;
+export const avatarUpdatedEvent = 'xiaozhi:avatars-updated';
 
 // Decode, centre-crop and compress before saving into the existing account config.
 export async function prepareAvatar(file: File): Promise<string> {

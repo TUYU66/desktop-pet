@@ -3,7 +3,12 @@ import { Alert, App, Button, Card, Spin } from 'antd';
 import { UploadOutlined } from '@ant-design/icons';
 import { getBotConfig, saveBotConfig } from '../api/user';
 import { ChatAvatar } from './ChatAvatar';
-import { avatarColors, prepareAvatar } from './avatarImage';
+import { avatarUpdatedEvent, prepareAvatar } from './avatarImage';
+
+const avatarPresets = [
+  { value: 'preset:blue', label: '晴蓝' },
+  { value: 'preset:mint', label: '薄荷' },
+];
 
 export default function AvatarSettings({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
   const [values, setValues] = useState({ userAvatar: '', botAvatar: '' });
@@ -29,8 +34,8 @@ export default function AvatarSettings({ onDirtyChange }: { onDirtyChange: (dirt
     setSaving(true);
     try {
       await saveBotConfig(values); setSaved(values);
-      window.dispatchEvent(new Event('xiaozhi:avatars-updated'));
-      message.success('头像已保存，对话记录将使用新头像');
+      window.dispatchEvent(new CustomEvent(avatarUpdatedEvent, { detail: values }));
+      message.success('头像已保存');
     } catch { message.error('头像保存失败，请重试'); } finally { setSaving(false); }
   };
   return <Card className="settings-card avatar-settings" title="对话头像">
@@ -39,7 +44,11 @@ export default function AvatarSettings({ onDirtyChange }: { onDirtyChange: (dirt
       <div className="avatar-editors">{(['userAvatar', 'botAvatar'] as const).map(key => <section key={key} className="avatar-editor">
         <ChatAvatar value={values[key]} robot={key === 'botAvatar'} size={76} />
         <div className="avatar-editor-options"><h3>{key === 'userAvatar' ? '我的头像' : '小智的头像'}</h3>
-          <div className="avatar-swatches">{avatarColors.map((color, i) => <button key={color} type="button" disabled={saving || processing} aria-label={`${key === 'userAvatar' ? '本人' : '机器人'}头像：${['晴蓝', '薄荷', '蜜桃', '浅紫'][i]}`} aria-pressed={values[key] === `preset:${color}`} onClick={() => setValues(v => ({ ...v, [key]: `preset:${color}` }))}><ChatAvatar value={`preset:${color}`} robot={key === 'botAvatar'} size={30} /></button>)}</div>
+          <div className="avatar-swatches">{avatarPresets.map(preset => <button key={preset.value} type="button" disabled={saving || processing}
+            aria-label={`${key === 'userAvatar' ? '本人' : '机器人'}头像：${preset.label}`} aria-pressed={values[key] === preset.value}
+            onClick={() => setValues(previous => ({ ...previous, [key]: preset.value }))}>
+            <ChatAvatar value={preset.value} robot={key === 'botAvatar'} size={30} />
+          </button>)}</div>
           <div className="avatar-actions"><label className={`avatar-upload ${saving || processing ? 'disabled' : ''}`}>
             <UploadOutlined /> 上传图片<input type="file" accept="image/png,image/jpeg,image/webp" disabled={saving || processing} aria-label={`上传${key === 'userAvatar' ? '本人' : '机器人'}头像`} onChange={async e => {
               const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;

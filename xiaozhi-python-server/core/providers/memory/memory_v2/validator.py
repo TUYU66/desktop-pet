@@ -3,6 +3,7 @@
 import re
 
 from .models import CATEGORIES, Plan, ProtocolError, integer, text
+from .policy import RETENTION_BY_CATEGORY, retention_evidence
 from .retriever import normalized
 
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
@@ -48,15 +49,12 @@ def _validate_memory_language(memory, turn):
             raise ProtocolError("memory_language_mismatch")
 
 
-def memory_fields(raw, turn):
-    if not isinstance(raw, dict) or raw.get("category") not in CATEGORIES:
-        raise ProtocolError("memory_category_invalid")
-
+def memory_fields(raw, turn, evidence):
     memory = {
         "category": raw["category"],
         "key": text(raw.get("key"), "memory_key_invalid", 120),
         "content": text(raw.get("content"), "memory_content_invalid", 2000),
-        "source": turn.latest_user,
+        "source": evidence,
         "sourceMessageId": turn.message_id,
         "observedAt": turn.observed_at,
     }
@@ -121,18 +119,37 @@ def validate(answer, turn, batch):
             ):
                 raise ProtocolError("target_not_active_goal")
             touched.add(ident)
+        evidence = raw.get("evidence")
+        explicit = raw.get("explicit", False)
+        if type(explicit) is not bool:
+            raise ProtocolError("explicit_flag_invalid")
         if reason == "invalidated":
-            memory = memory_fields(target, turn)
+            candidate = target
             explicit = False
         else:
-            memory = memory_fields(raw.get("memory"), turn)
-            explicit = raw.get("explicit", False)
-            if target is not None and memory["category"] != target["category"]:
-                raise ProtocolError("update_category_changed")
-            if type(explicit) is not bool or memory["category"] == "note" and not explicit:
-                raise ProtocolError("note_authorization_required")
-            if reason in {"cancelled", "completed"} and memory["category"] != "goal":
-                raise ProtocolError("closed_goal_category_invalid")
+            candidate = raw.get("memory")
+        category = candidate.get("category") if isinstance(candidate, dict) else None
+        if not isinstance(category, str) or category not in CATEGORIES:
+            raise ProtocolError("memory_category_invalid")
+        if target is not None and category != target["category"]:
+            raise ProtocolError("update_category_changed")
+        maintenance = reason in {"invalidated", "cancelled", "completed"}
+        if not maintenance and category == "note" and not explicit:
+            raise ProtocolError("note_authorization_required")
+        if maintenance:
+            expected_retention = "existing_record"
+            explicit = False
+        else:
+            expected_retention = "explicit_request" if explicit else RETENTION_BY_CATEGORY[category]
+        if (
+            raw.get("retention") != expected_retention
+            or not isinstance(evidence, str)
+            or not retention_evidence(
+                turn.latest_user, evidence.strip(), category, explicit, maintenance
+            )
+        ):
+            continue
+        memory = memory_fields(candidate, turn, evidence.strip())
         write = {
             "action": "delete" if reason == "invalidated" else action,
             "reason": reason,

@@ -8,7 +8,4 @@ public interface DeviceService {
 
     DeviceEntity getDeviceInfo();
 
-    void updateStatus(Long deviceId, String status);
-
-    void updateBattery(Long deviceId, Integer battery);
 }

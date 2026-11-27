@@ -5,9 +5,11 @@
 """
 
 from .models import JsonModel, RecallBatch, UserTurn
+from .policy import RETENTION_POLICY
 
 
-PROMPT = """
+PROMPT = (
+    """
 你是长期记忆语义决策器。
 
 你的任务是根据：
@@ -18,6 +20,9 @@ PROMPT = """
 判断本轮是否需要新增、修改、取消、完成、纠正或作废长期记忆，
 并输出最终记忆操作。
 
+"""
+    + RETENTION_POLICY
+    + """
 
 relatedMemories 中：
 
@@ -211,7 +216,7 @@ habit
 
 
 goal
-用户尚未完成、面向未来的计划、目标、打算或意图。
+用户明确在推进，仍未完成且有持续意义的计划或目标。
 
 
 event
@@ -234,7 +239,7 @@ relationship 描述：
 
 preference 描述：
 
-用户主观上的喜欢、不喜欢、兴趣、偏爱或选择倾向。
+用户长期或较稳定的喜恶、兴趣、偏爱或选择倾向。
 
 
 “用户与某个对象存在客观关系”
@@ -884,6 +889,7 @@ category = note
 - 虚构情境
 - 单纯引用他人的事实
 - 用户明确要求不要记录的内容
+- 一次聊天的主题、近期消遣、对单次内容的评价和对具体发布的期待
 - 仅用于当前任务的临时参数
 - 密码
 - 验证码
@@ -986,6 +992,8 @@ ADD：
 {
   "action": "add",
   "reason": "new",
+  "evidence": "本轮用户原话中完整支持这一事实的片段",
+  "retention": "enduring_fact|stable_preference|recurring_habit|long_term_goal|lasting_event|explicit_request",
   "memory": {
     "category": "...",
     "key": "...",
@@ -1001,6 +1009,8 @@ UPDATE：
   "targetId": 实际ID,
   "expectedVersion": 实际version,
   "reason": "changed|corrected|refines|cancelled|completed|invalidated",
+  "evidence": "本轮用户原话中说明这一变化的片段",
+  "retention": "同 ADD，或 existing_record",
   "memory": {
     "category": "...",
     "key": "...",
@@ -1009,16 +1019,24 @@ UPDATE：
 }
 
 
-invalidated：
+evidence 必须是 latestUser 的连续原文，不能改写。每个操作单独给出，
+保留表达归属、时效、否定和限定的词，不把另一个话题拼进来。
+如「请记住，我专注时喜欢下雨声。对了，今晚想看电影」，只写第一件事，
+其 evidence 是「我专注时喜欢下雨声」，不包括记忆命令或后面的聊天内容。
 
-可以省略 memory。
+retention 按保存的依据选择，而不是仅按类别贴标签：
 
+- enduring_fact 对应明确、持久的 profile 或 relationship
+- stable_preference 对应 preference
+- recurring_habit 对应 habit
+- long_term_goal 对应 goal
+- lasting_event 对应 event
+- 用户明确要求记住这一个事实时，使用 explicit_request，并在操作顶层加 "explicit": true。
+  证据只包含命令明确覆盖的内容。短期内容用 note，不能当成稳定偏好或习惯。
+- cancelled、completed、invalidated 用 existing_record，仍需 evidence。
+  invalidated 可以省略 memory。
 
-note：
-
-在 operation 顶层增加：
-
-"explicit": true
+没有支持长期保存的原话就跳过这一项；同轮有另一条可靠信息时，仍处理另一条。
 
 
 SKIP：
@@ -1064,6 +1082,7 @@ observedAt
 没有后续模型替你重新理解、
 修复或审核语义结果。
 """
+)
 
 
 async def decide(model: JsonModel, turn: UserTurn, batch: RecallBatch):
@@ -1077,5 +1096,5 @@ async def decide(model: JsonModel, turn: UserTurn, batch: RecallBatch):
             "relatedMemories": list(batch.records),
             "omittedMemoryCount": batch.omitted,
         },
-        3200,
+        4000,
     )

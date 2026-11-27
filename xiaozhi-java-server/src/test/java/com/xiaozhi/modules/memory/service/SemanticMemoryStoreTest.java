@@ -61,6 +61,22 @@ class SemanticMemoryStoreTest {
         verify(jdbc).update(startsWith("INSERT INTO user_memory_history"),eq(7L),eq("default"),eq(11L),isNull(),anyString(),eq("new"),eq("我有三只猫"),eq("turn"),eq(1),any());
         verify(scopes).advance(7L,"default");
     }
+    @Test void scopedEvidenceIsStoredWithoutTheRestOfTheTurn() {
+        Map<String,Object> candidate=memory();
+        candidate.put("source","我有三只猫");
+        String turnText="记住，我有三只猫。对了，今晚想看电影";
+        Map<String,Object> op=Map.of("action","add","reason","new","memory",candidate,"explicit",true);
+        assertEquals(1,store.commit(7L,"default",5L,"turn","session",turnText,observed,List.of(op)).get("created"));
+        verify(dao).insert(argThat((UserMemoryEntity r)->"我有三只猫".equals(store.decode(r).get("source"))));
+        verify(jdbc).update(startsWith("INSERT INTO user_memory_history"),eq(7L),eq("default"),eq(11L),isNull(),anyString(),eq("new"),eq("我有三只猫"),eq("turn"),eq(1),any());
+    }
+    @Test void evidenceFromOutsideTheTurnIsRejected() {
+        Map<String,Object> candidate=memory();
+        candidate.put("source","我养了一只狗");
+        assertThrows(IllegalArgumentException.class,()->commit(5,
+            List.of(Map.of("action","add","reason","new","memory",candidate))));
+        verifyNoInteractions(dao);
+    }
     @Test void exactCurrentTopicCannotBeAddedAgain() {
         UserMemoryEntity existing=new UserMemoryEntity(); existing.setId(9L);
         when(dao.selectOne(any())).thenReturn(existing);

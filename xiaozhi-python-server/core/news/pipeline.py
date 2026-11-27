@@ -21,8 +21,11 @@ def config_for(conn):
 
 
 async def run(conn, arguments):
+    from core.web_search.service import mode_key
+
     request_id = uuid.uuid4().hex[:12]
     session = getattr(conn, 'session_id', None)
+    mode = mode_key(conn)
     from .followup import user_turn_ids
     turns = user_turn_ids(conn)
     turn_id = turns[-1] if turns else None
@@ -31,7 +34,7 @@ async def run(conn, arguments):
               'status': 'failed', 'fetchedAt': datetime.now(timezone.utc).isoformat()}
     try:
         if set(arguments) - {'category', 'sources', 'count'}:
-            raise ValueError('热点工具只支持category/sources/count。知识解释直接结合上下文回答；明确请求联网查证才使用web_search。')
+            raise ValueError('热点工具只支持category/sources/count。知识解释直接结合上下文回答；需要查证公开事实时使用web_search。')
         count = arguments.get('count', 3)
         if type(count) is not int or not 1 <= count <= 5:
             raise ValueError('榜单条数应为1～5')
@@ -42,7 +45,7 @@ async def run(conn, arguments):
         async with httpx.AsyncClient(timeout=httpx.Timeout(12, connect=3), follow_redirects=True) as client:
             items, warnings = await asyncio.wait_for(_hot(client, config, names, 24, count, ttl), timeout=16)
         latest_turns = user_turn_ids(conn)
-        if (getattr(conn, 'session_id', None) != session or conn.news_request_id != request_id
+        if (getattr(conn, 'session_id', None) != session or mode_key(conn) != mode or conn.news_request_id != request_id
                 or (latest_turns[-1] if latest_turns else None) != turn_id):
             result.update(status='superseded', message='会话或查询已切换')
             return result

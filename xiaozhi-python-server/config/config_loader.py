@@ -32,7 +32,7 @@ def _save_persistent_data(data: dict):
 
 
 async def load_remote_config(config: dict) -> dict:
-    """启动时从 Java 后端拉取用户配置（prompt/wakeWords/voice/roles），合并到本地配置"""
+    """从 Java 后端拉取提示词、唤醒词和角色配置，合并到本地配置。"""
     java_url = os.environ.get("JAVA_SERVER_URL", "http://localhost:8000")
     try:
         async with httpx.AsyncClient(timeout=5) as client:
@@ -46,7 +46,7 @@ async def load_remote_config(config: dict) -> dict:
                     # Empty means explicitly disable the custom phrase.
                     config["customWakeWord"] = data.get("customWakeWord", "").strip()
                     # 加载所有已知配置字段
-                    for key in ("prompt", "wakeWords", "voice", "activeRole", "roles"):
+                    for key in ("prompt", "wakeWords", "activeRole", "roles"):
                         raw = data.get(key, "").strip()
                         if raw:
                             if key == "wakeWords":

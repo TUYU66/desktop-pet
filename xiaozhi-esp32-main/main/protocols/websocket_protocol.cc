@@ -9,6 +9,8 @@
 #include <cstring>
 #include <cJSON.h>
 #include <esp_log.h>
+#include <esp_random.h>
+#include <cstdio>
 #include <arpa/inet.h>
 #include "assets/lang_config.h"
 
@@ -196,6 +198,13 @@ bool WebsocketProtocol::OpenAudioChannel() {
     socket->SetHeader("Protocol-Version", std::to_string(version_).c_str());
     socket->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
     socket->SetHeader("Client-Id", Board::GetInstance().GetUuid().c_str());
+    static const std::string boot_id = [] {
+        char id[17];
+        std::snprintf(id, sizeof(id), "%08lx%08lx", static_cast<unsigned long>(esp_random()),
+                      static_cast<unsigned long>(esp_random()));
+        return std::string(id);
+    }();
+    socket->SetHeader("Boot-Id", boot_id.c_str());
 
     socket->OnData([this, generation, mcp_session](const char* data, size_t len, bool binary) {
         if (generation != connection_generation_.load()) return;

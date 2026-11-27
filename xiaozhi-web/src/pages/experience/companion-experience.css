@@ -1,0 +1,202 @@
+.experience-page {
+  margin-inline: auto;
+  color: var(--ink);
+}
+
+.experience-heading {
+  margin-bottom: 22px;
+}
+
+.notion-theme .experience-heading h1 {
+  margin: 0;
+  font-size: clamp(32px, 4vw, 44px);
+  line-height: 1.25;
+}
+
+.experience-heading p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.experience-metrics {
+  display: grid;
+  grid-template-columns: 1.22fr 1fr 1fr;
+  gap: 12px;
+  margin: 0;
+}
+
+.experience-feature,
+.experience-metric {
+  min-width: 0;
+  border: 1px solid var(--line);
+  background-color: var(--paper);
+}
+
+.experience-feature {
+  position: relative;
+  isolation: isolate;
+  grid-column: 1 / -1;
+  display: grid;
+  align-content: center;
+  grid-template:
+    'title bubbles' auto
+    'value bubbles' auto / minmax(0, 1fr) auto;
+  gap: 10px 15px;
+  min-height: 198px;
+  padding: 20px clamp(16px, 4vw, 46px);
+  border-radius: 16px;
+}
+
+.experience-feature dt,
+.experience-metric dt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.experience-feature dt {
+  grid-area: title;
+  align-self: end;
+  font-size: 18px;
+}
+
+.experience-value {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 7px;
+  margin: 8px 0 0;
+  font: 650 clamp(36px, 4.5vw, 52px)/1.15 var(--display-font);
+  font-variant-numeric: tabular-nums;
+}
+
+.experience-feature .experience-value {
+  grid-area: value;
+  align-self: start;
+  margin: 0;
+  font-size: clamp(52px, 7vw, 88px);
+  line-height: 1.08;
+  letter-spacing: -.035em;
+}
+
+.experience-number {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.experience-unit {
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: normal;
+}
+
+.experience-bubbles {
+  grid-area: bubbles;
+  align-self: center;
+  position: relative;
+  width: 116px;
+  height: 90px;
+  margin: 0;
+}
+
+.experience-bubble {
+  position: absolute;
+  inset: 4px auto auto 2px;
+  display: grid;
+  place-items: center;
+  width: 65px;
+  height: 45px;
+  border: 1px solid var(--line);
+  border-radius: 15px 15px 15px 4px;
+  background-color: var(--paper);
+  color: var(--muted);
+  font-size: 23px;
+  transform: rotate(-9deg);
+}
+
+.experience-bubble + .experience-bubble {
+  inset: 39px auto auto 49px;
+  width: 60px;
+  border-radius: 14px 14px 3px 14px;
+  background-color: var(--surface-soft);
+  transform: rotate(10deg);
+}
+
+.experience-metric {
+  padding: 17px 19px;
+  border-radius: 12px;
+}
+
+.experience-metric-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background-color: var(--surface-soft);
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.experience-metric-note {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.experience-metric-note small {
+  display: block;
+  margin-top: 3px;
+  font-size: inherit;
+}
+
+.experience-error { margin-bottom: 14px; }
+
+.experience-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .experience-feature::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(180px circle at var(--experience-spot-x, 80%) var(--experience-spot-y, 45%), #f4f4f1, transparent);
+    opacity: 0;
+    transition: opacity .18s ease;
+    pointer-events: none;
+  }
+
+  .experience-feature:hover::before { opacity: 1; }
+}
+
+@media (max-width: 600px) {
+  .experience-heading { margin-bottom: 16px; }
+  .experience-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+  .experience-study { grid-column: 1 / -1; }
+  .experience-feature { min-height: 146px; gap: 6px 10px; padding: 15px 13px; }
+  .experience-feature dt { font-size: 16px; }
+  .experience-feature .experience-value { font-size: clamp(40px, 11vw, 56px); }
+  .experience-bubbles { width: 74px; height: 62px; }
+  .experience-bubble { width: 44px; height: 35px; font-size: 18px; }
+  .experience-bubble + .experience-bubble { inset: 25px auto auto 28px; width: 44px; }
+  .experience-metric { padding: 12px; }
+  .experience-metric-icon { width: 24px; height: 24px; font-size: 13px; }
+}

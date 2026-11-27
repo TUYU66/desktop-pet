@@ -3,11 +3,11 @@ import json
 import re
 from urllib.parse import urlsplit
 from aiohttp import web
-from core.api.volume_handler import VolumeHandler
+from core.api.device_mcp_handler import DeviceMcpHandler
 from core.utils.service_auth import device_service_authorized
 
 
-class Stm32OtaHandler(VolumeHandler):
+class Stm32OtaHandler(DeviceMcpHandler):
     async def handle(self, request):
         if not device_service_authorized(request):
             return web.json_response({'code': 401, 'msg': '设备服务认证失败'}, status=401)

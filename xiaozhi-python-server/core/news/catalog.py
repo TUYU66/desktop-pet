@@ -43,7 +43,7 @@ CATEGORY_SOURCES = {
     'news': ['澎湃新闻', '财联社', '今日头条', '凤凰网'],
     'tech': ['V2EX', 'Github', 'Hacker News', 'IT之家'],
 }
-SOURCE_ALIASES = {'B站': '哔哩哔哩', 'GitHub': 'Github', '贴吧': '百度贴吧', '掘金': '稀土掘金', '澎湃': '澎湃新闻'}
+SOURCE_ALIASES = {'B站': '哔哩哔哩', 'GitHub': 'Github', '贴吧': '百度贴吧', '掘金': '稀土掘金', '澎湃': '澎湃新闻', '百度': '百度热搜'}
 def _sources(config, category, source, sources):
     if category not in ('general', *CATEGORY_SOURCES):
         raise ValueError('热点类别无效')

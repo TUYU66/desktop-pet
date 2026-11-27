@@ -147,6 +147,8 @@ class ChatHandler:
                 else:
                     from core.handle.abortHandle import handleAbortMessage
                     await handleAbortMessage(conn)
+                from core.reporting.chat_reports import service_feedback
+                service_feedback(conn, user_text=text)
                 record.update('server_done', '控制指令已发送')
                 return
             if previous and not previous.task.done():
@@ -168,6 +170,48 @@ class ChatHandler:
             self.logger.bind(tag=TAG).info('网页请求开始: request_id={}, music_state={}',record.id,getattr(music,'state','stopped'))
             from core.music.conversation import handle_input
             before_sentence=conn.sentence_id
+            from core.conversation.workspace_mode import route_input, ControlRejected
+            mode_reply = await route_input(conn, text, web=True)
+            if mode_reply:
+                from core.conversation.feedback import ServiceReceipt, say
+                from core.handle.sendAudioHandle import send_stt_message
+                from core.music import pause_for_chat
+                from core.reporting.chat_reports import enqueue_asr_report, enqueue_tts_report, service_feedback
+
+                if record.status in TERMINAL:
+                    return
+                if not self.current(record) or conn.session_id != record.session:
+                    record.update('unknown', '连接已变化，语音回复未播报，请核实模式和计时状态')
+                    return
+                enqueue_asr_report(conn, text, [])
+                is_receipt = isinstance(mode_reply, ServiceReceipt)
+                if is_receipt:
+                    service_feedback(conn, user_text=text)
+
+                await pause_for_chat(conn, for_chat=False)
+                if record.status in TERMINAL:
+                    return
+                if not self.current(record) or conn.session_id != record.session:
+                    record.update('unknown', '连接已变化，语音回复未播报，请核实模式和计时状态')
+                    return
+                if (conn.client_is_speaking or getattr(conn, 'tts_finishing', False)
+                        or not conn.chat_lock.acquire(blocking=False)):
+                    if not is_receipt:
+                        enqueue_tts_report(conn, mode_reply, [])
+                    record.update('unknown', '设备正在处理另一条消息，本次语音未播报，请查看聊天记录和计时状态')
+                    return
+                owned = True
+                record.reply_outcome = ('failed' if isinstance(mode_reply, ControlRejected) else 'server_done', str(mode_reply))
+                record.sentence = str(uuid.uuid4())
+                await send_stt_message(conn, text)
+                if record.status in TERMINAL:
+                    return
+                record.update('responding', '正在播报回复')
+                await say(conn, mode_reply, sentence_id=record.sentence)
+                conn.chat_lock.release()
+                owned = False
+                await self.await_reply(record)
+                return
             # This route can await music cancellation before it reaches the
             # normal reply deadline. Never leave that phase unbounded.
             handled,routed_text=await asyncio.wait_for(handle_input(conn,text,web=True),45)
@@ -232,6 +276,7 @@ class ChatHandler:
             if getattr(conn,'web_chat_tracking',None) is record:
                 conn.web_chat_tracking=None
                 if (record.status in ('failed','unknown') and self.current(record)
+                        and not record.reply_finished.is_set()
                         and conn.session_id==record.session and conn.sentence_id==record.sentence):
                     conn.client_abort=True
                     conn.input_generation = getattr(conn, 'input_generation', 0) + 1

@@ -6,11 +6,11 @@ if TYPE_CHECKING:
     from core.transport.connection import ConnectionHandler
 
 from core.handle.receiveAudioHandle import startToChat
+from core.conversation.feedback import say
 from core.reporting.chat_reports import enqueue_asr_report
 from core.handle.sendAudioHandle import send_stt_message, send_tts_message
 from core.handle.textMessageHandler import TextMessageHandler
 from core.handle.textMessageType import TextMessageType
-from core.utils.util import remove_punctuation_and_length
 from core.providers.asr.dto.dto import InterfaceType
 
 TAG = __name__
@@ -24,6 +24,7 @@ class ListenTextMessageHandler(TextMessageHandler):
 
     async def handle(self, conn: "ConnectionHandler", msg_json: Dict[str, Any]) -> None:
         from core.conversation.standby import supports_standby, begin_interaction, conversation_awake
+        from core.conversation.workspace_mode import wake_greeting, wake_word
         state = msg_json.get('state')
         if state == 'standby' and msg_json.get('requestId'):
             if msg_json['requestId'] == getattr(conn, 'standby_request_id', None):
@@ -37,8 +38,15 @@ class ListenTextMessageHandler(TextMessageHandler):
             elif state == 'start':
                 return  # Late automatic listening from the cancelled reply.
         current_music = getattr(conn, 'local_music', None)
-        music_active = current_music and current_music.state in ('loading', 'playing')
-        if msg_json.get('state') == 'detect':
+        music_state = getattr(current_music, 'state', None)
+        music_active = music_state in ('loading', 'playing')
+        detected_word = None
+        if state == 'detect':
+            if isinstance(msg_json.get('text'), str):
+                detected_word = wake_word(conn, msg_json['text'])
+                if detected_word:
+                    # The first following ASR utterance may be the same wake audio.
+                    conn.pending_wake_echo = (detected_word, time.monotonic(), conn.session_id)
             # Some device states send detect after abort for the same wake.
             # Consume that notification without starting the normal greeting.
             if (getattr(conn, 'music_wake_prompt_until', 0) > time.monotonic()
@@ -48,7 +56,7 @@ class ListenTextMessageHandler(TextMessageHandler):
                 from core.handle.abortHandle import handleAbortMessage
                 from core.music import prompt_music_control
                 await handleAbortMessage(conn)
-                await prompt_music_control(conn)
+                await prompt_music_control(conn, playing=music_state == 'playing')
                 return
         # TTS stop makes the device acknowledge automatic listening. This is
         # not a user interruption, even if it arrives after music has started.
@@ -101,32 +109,26 @@ class ListenTextMessageHandler(TextMessageHandler):
             if "text" in msg_json:
                 conn.last_activity_time = time.time() * 1000
                 original_text = msg_json["text"]  # 保留原始文本
-                filtered_len, filtered_text = remove_punctuation_and_length(
-                    original_text
-                )
-
-                # 识别是否是唤醒词
-                is_wakeup_words = (filtered_text in conn.config.get("wakeup_words", [])
-                                   or filtered_text == "你好小智"
-                                   or filtered_text == conn.config.get("customWakeWord"))
-                if is_wakeup_words:
-                    # Only the first following ASR utterance may be wake audio.
-                    conn.pending_wake_echo = (filtered_text, time.monotonic(), conn.session_id)
                 # 是否开启唤醒词回复
                 enable_greeting = conn.config.get("enable_greeting", True)
 
-                if is_wakeup_words and not enable_greeting:
+                if detected_word and not enable_greeting:
                     # 如果是唤醒词，且关闭了唤醒词回复，就不用回答
                     await send_stt_message(conn, original_text)
                     await send_tts_message(conn, "stop", None)
                     conn.client_is_speaking = False
                     from core.reminders.followup import queue_on_wake
                     queue_on_wake(conn)
-                elif is_wakeup_words:
+                elif detected_word:
                     conn.just_woken_up = True
                     # 上报用户的唤醒词（不是回复内容）
                     enqueue_asr_report(conn, original_text, [])
-                    await startToChat(conn, "嘿，你好呀", display_text=original_text)
+                    await send_stt_message(conn, original_text)
+                    from uuid import uuid4
+                    from core.reporting.chat_reports import service_feedback
+                    sentence = uuid4().hex
+                    service_feedback(conn, sentence, original_text)
+                    await say(conn, wake_greeting(conn), standby=False, sentence_id=sentence, count_turn=False)
                 else:
                     conn.just_woken_up = True
                     # 上报纯文字数据（复用ASR上报功能，但不提供音频数据）

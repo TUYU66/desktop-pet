@@ -10,12 +10,13 @@ class OperationRejected(Exception):
         self.code=code
 
 
-async def call(method, path, device, body=None):
+async def call(method, path, device=None, body=None, *, params=None):
     headers={"Service-Key":os.environ.get("XIAOZHI_REMINDER_SERVICE_KEY") or "xiaozhi-reminders"}
+    query = {"deviceId": device} if method == "GET" and device is not None else params
     async with httpx.AsyncClient(timeout=5) as client:
         url=_java_base_url()+"/xiaozhi/api/reminders/internal/"+path
         response=await client.request(method,url,headers=headers,
-            params={"deviceId":device} if method=="GET" else None,
+            params=query,
             json={**(body or {}),"deviceId":device} if method!="GET" else None)
         result=response.json()
         if isinstance(result,dict) and result.get('code') in (400,401,403,404,409):
@@ -29,3 +30,4 @@ async def call(method, path, device, body=None):
 async def state(device): return await call("GET","state",device)
 async def catchup(device): return await call("GET","catchup",device)
 async def command(device,body): return await call("POST","commands",device,body)
+async def growth_awards(since): return await call("GET", "growth-awards", params={"since": since})

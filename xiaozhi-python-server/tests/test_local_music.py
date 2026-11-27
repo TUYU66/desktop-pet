@@ -52,6 +52,7 @@ class PlayerTests(unittest.IsolatedAsyncioTestCase):
         self.conn.local_music = self.player
         self.finished=[]
         async def run():
+            self.player.record_play()
             self.player.state='playing'
             try: await asyncio.Event().wait()
             finally: self.finished.append(self.player.track['id'])
@@ -64,6 +65,7 @@ class PlayerTests(unittest.IsolatedAsyncioTestCase):
     async def test_pause_resume_and_switch_cancel_previous(self):
         await self.player.command('play',name='a')
         await asyncio.sleep(0)
+        first_listen = self.player.listen
         self.player.position=12.5
         await self.player.command('pause')
         self.assertEqual(self.player.status()['position'],12.5)
@@ -72,9 +74,11 @@ class PlayerTests(unittest.IsolatedAsyncioTestCase):
         await self.player.command('resume')
         await asyncio.sleep(0)
         self.assertEqual(self.player.position,12.5)
+        self.assertIs(self.player.listen, first_listen)
         await self.player.command('next')
         await asyncio.sleep(0)
         self.assertEqual(self.player.track['name'],'b')
+        self.assertIsNot(self.player.listen, first_listen)
         self.assertEqual(self.player.position,0)
         self.assertEqual(len(self.finished),2)
         await self.player.command('previous')
@@ -124,11 +128,20 @@ class PlayerTests(unittest.IsolatedAsyncioTestCase):
         event=asyncio.Event(); event.set()
         self.conn.audio_rate_controller=NS(queue_empty_event=event,reset=Mock())
         self.conn.client_abort=False
+        from core.conversation.growth import record_listen, snapshot
+        ledger = Path(self.temp.name) / 'growth.sqlite3'
+        self.player.mode = 'single'
+        playlist = self.player.playlist
+        self.player.playlist = lambda: [] if snapshot(path=ledger)['songs'] == 3 else playlist()
+        writer = patch('core.music.listening.record_listen', side_effect=lambda key, at: record_listen(key, at, ledger))
+        writer.start()
+        self.addCleanup(writer.stop)
         with patch.dict('sys.modules', {'opuslib_next':NS(Encoder=lambda *args:NS(encode=lambda pcm,size:b'opus'),APPLICATION_AUDIO=1)}), patch('core.handle.sendAudioHandle.sendAudio',new_callable=AsyncMock) as send, patch('core.handle.sendAudioHandle.send_tts_message',new_callable=AsyncMock), patch('core.handle.sendAudioHandle._wait_for_audio_completion',new_callable=AsyncMock), patch('core.conversation.standby.begin_interaction'), patch('core.conversation.standby.enter_standby',new_callable=AsyncMock):
-            await MusicPlayer.run(self.player)
+            await asyncio.wait_for(MusicPlayer.run(self.player), 15)
             self.assertGreater(send.await_count,0)
             self.assertFalse(self.conn.chat_lock.locked())
             self.assertEqual(self.player.state,'stopped')
+            self.assertEqual(snapshot(path=ledger)['todayPoints'], 5)
 
 
 class PluginTests(unittest.IsolatedAsyncioTestCase):

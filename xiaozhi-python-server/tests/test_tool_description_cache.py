@@ -3,6 +3,7 @@ import copy
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from core.device.chassis_intent import CHASSIS_TOOL_NAMES
 from core.providers.tools.unified_tool_manager import ToolManager
 
 
@@ -37,7 +38,9 @@ class ToolDescriptionTests(unittest.TestCase):
         conn = SimpleNamespace(intent_type="function_call", func_handler=SimpleNamespace(get_functions=lambda: shared))
         direct = description("direct_answer")
         for depth in (0, 0, 1, 0):
-            env = dict(self=conn, copy=copy, depth=depth, force_final_answer=False, DIRECT_ANSWER_TOOL=direct)
+            env = dict(self=conn, copy=copy, depth=depth, direct_chassis_action=None, query="聊电影",
+                       unrestricted=True, force_final_answer=False, DIRECT_ANSWER_TOOL=direct,
+                       CHASSIS_TOOL_NAMES=CHASSIS_TOOL_NAMES)
             exec(code, env)
             names = [t["function"]["name"] for t in env["functions"]]
             self.assertEqual(len(names), len(set(names)))

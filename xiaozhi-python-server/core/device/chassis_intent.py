@@ -25,6 +25,10 @@ TURN_TOOL_NAMES = frozenset({
     "self_chassis_turn_left", "self_chassis_turn_right", "self_chassis_turn_around",
     "self.chassis.turn_left", "self.chassis.turn_right", "self.chassis.turn_around",
 })
+CHASSIS_TOOL_NAMES = TURN_TOOL_NAMES | frozenset({
+    "self_chassis_stand_up", "self_chassis_rest", "self_chassis_bluetooth_on", "self_chassis_bluetooth_off",
+    "self.chassis.stand_up", "self.chassis.rest", "self.chassis.bluetooth_on", "self.chassis.bluetooth_off",
+})
 _NO_ACTION = (
     "不要", "别", "不必", "不用", "先不", "暂时不", "不想", "不能", "没法",
     "怎么", "为什么", "解释", "告诉我", "是不是", "会不会", "已经", "刚才",

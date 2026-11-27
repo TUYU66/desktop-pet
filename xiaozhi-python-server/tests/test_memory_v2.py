@@ -30,6 +30,21 @@ def update(content, reason="changed", category="relationship", key="用户的猫
                    memory=memory(category, key, content)), **extra}
 
 
+def grounded(operation, evidence):
+    if operation["action"] in {"uncertain", "skip"}:
+        return operation
+    if operation["reason"] in {"completed", "cancelled", "invalidated"}:
+        retention = "existing_record"
+    elif operation.get("explicit"):
+        retention = "explicit_request"
+    else:
+        retention = {
+            "profile": "enduring_fact", "relationship": "enduring_fact", "preference": "stable_preference",
+            "habit": "recurring_habit", "goal": "long_term_goal", "event": "lasting_event",
+        }[operation["memory"]["category"]]
+    return {"evidence": evidence, "retention": retention, **operation}
+
+
 class Store:
     def __init__(self, rows=()):
         self.rows = [{"id": i+1, "version": 1, "status": "active", "source": r["content"],
@@ -54,7 +69,7 @@ class Store:
             old = next((r for r in rows if r["id"] == op.get("targetId")), None)
             if op["action"] != "add" and (old is None or old["version"] != op["expectedVersion"]):
                 return None
-            new = {**op["memory"], "source": payload["source"], "observedAt": payload["observedAt"],
+            new = {**op["memory"], "observedAt": payload["observedAt"],
                    "id": old["id"] if old else max((r["id"] for r in rows), default=0)+1,
                    "version": old["version"]+1 if old else 1,
                    "status": "invalidated" if op["reason"] == "invalidated" else "closed" if op["reason"] in {"cancelled", "completed"} else old["status"] if old else "active"}
@@ -75,7 +90,9 @@ class V2Tests(unittest.IsolatedAsyncioTestCase):
     async def run_case(self, text, rows, operations, category="relationship", keywords=("猫", "宠物"), first_extra=None):
         item = dict(category=category, retrievalKeywords=list(keywords), retrievalQuery="用户相关旧记忆")
         item.update(first_extra or {})
-        model = SimpleNamespace(ask=AsyncMock(side_effect=[{"items": [item]}, {"operations": operations}]))
+        model = SimpleNamespace(ask=AsyncMock(side_effect=[
+            {"items": [item]}, {"operations": [grounded(op, text) for op in operations]},
+        ]))
         store = Store(rows)
         result = await MemoryService(model, store).save(request(text))
         self.assertEqual(2, model.ask.await_count)
@@ -116,8 +133,8 @@ class V2Tests(unittest.IsolatedAsyncioTestCase):
     async def test_05_cancel_and_add_are_one_transaction(self):
         old = memory("goal", "美国计划", "用户计划去美国洛杉矶")
         ops = [update("用户取消美国计划", "cancelled", "goal", "美国计划"),
-               dict(action="add", reason="new", memory=memory("goal", "日本计划", "用户计划去日本"))]
-        _, store, _ = await self.run_case("我不计划去美国了，我计划去日本", [old], ops, "goal", ("美国", "日本"))
+               dict(action="add", reason="new", memory=memory("goal", "赴日留学", "用户正在准备去日本留学"))]
+        _, store, _ = await self.run_case("我不计划去美国了，我正在准备去日本留学", [old], ops, "goal", ("美国", "日本"))
         self.assertEqual(["closed", "active"], [r["status"] for r in store.rows])
         self.assertEqual(1, len(store.commits))
 
@@ -155,6 +172,123 @@ class V2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, model.ask.await_count)
         store.snapshot.assert_not_called()
 
+    async def test_incidental_topics_do_not_become_habits_or_preferences(self):
+        cases = [
+            ("我想聊《GTA6》", "《GTA6》", "preference"),
+            ("我挺期待《复仇者联盟5》", "《复仇者联盟5》", "preference"),
+            ("很期待明年上映的《蜘蛛侠：超越宇宙》", "《蜘蛛侠：超越宇宙》", "preference"),
+            ("我最近在玩《影之刃零》", "在玩《影之刃零》", "habit"),
+            ("我很喜欢你刚才讲的江湖故事", "讲的江湖故事", "preference"),
+            ("我喜欢他的江湖故事", "我喜欢他的江湖故事", "preference"),
+            ("PS5太贵了，只能等PC版上线吧", "等PC版上线", "goal"),
+            ("今晚去看电影", "去看电影", "goal"),
+            ("我在打羽毛球", "打羽毛球", "habit"),
+        ]
+        for turn, evidence, category in cases:
+            with self.subTest(turn=turn):
+                op = dict(action="add", reason="new", evidence=evidence, memory=memory(category, "临时话题", evidence))
+                result, store, _ = await self.run_case(turn, [], [op])
+                self.assertEqual("skipped", result.status)
+                self.assertFalse(store.commits)
+
+    async def test_mixed_turn_commits_only_supported_clauses(self):
+        text = "我最近在玩《影之刃零》，我平时专注都听纯音乐。记住：我专注时喜欢下雨声。对了，今晚想看电影"
+        inputs = [
+            ("preference", "游戏", "用户喜欢《影之刃零》", "《影之刃零》", False),
+            ("habit", "专注音乐", "用户专注时通常听纯音乐", "我平时专注都听纯音乐", False),
+            ("preference", "专注环境声", "用户专注时喜欢下雨声", "我专注时喜欢下雨声", True),
+            ("note", "电影安排", "用户今晚想看电影", "今晚想看电影", True),
+        ]
+        operations = [
+            dict(action="add", reason="new", evidence=evidence, explicit=explicit, memory=memory(category, key, content))
+            for category, key, content, evidence, explicit in inputs
+        ]
+        result, store, _ = await self.run_case(text, [], operations)
+        self.assertEqual(2, result.counts["created"])
+        self.assertEqual(["我平时专注都听纯音乐", "我专注时喜欢下雨声"], [row["source"] for row in store.rows])
+        self.assertFalse(result.operations[0]["explicit"])
+        self.assertTrue(result.operations[1]["explicit"])
+
+    async def test_opt_out_scopes_and_credentials(self):
+        cases = [
+            ("记住：我喜欢摄影。但别记我喜欢游泳", "我喜欢游泳", False),
+            ("不用记住我喜欢摄影", "我喜欢摄影", True),
+            ("我喜欢摄影，这轮都不要保存", "我喜欢摄影", False),
+            ("我喜欢摄影，别记这个", "我喜欢摄影", False),
+            ("别记，我喜欢摄影", "我喜欢摄影", False),
+            ("他说：记住我喜欢摄影", "我喜欢摄影", True),
+            ("记住我的访问令牌是abc123", "我的访问令牌是abc123", True),
+            ("我喜欢摄影", "我喜欢游泳", False),
+            ("I like photography, do not save this turn", "I like photography", False),
+        ]
+        for turn, evidence, explicit in cases:
+            with self.subTest(turn=turn):
+                op = dict(action="add", reason="new", evidence=evidence, explicit=explicit,
+                          memory=memory("preference", "摄影", "用户喜欢摄影"))
+                result, store, _ = await self.run_case(turn, [], [op])
+                self.assertEqual("skipped", result.status)
+                self.assertFalse(store.commits)
+
+    async def test_opt_out_does_not_cancel_an_independent_save(self):
+        turn = "请记住我喜欢摄影，但不要记住我喜欢游泳"
+        op = dict(action="add", reason="new", evidence="我喜欢摄影", explicit=True,
+                  memory=memory("preference", "摄影", "用户喜欢摄影"))
+        result, _, _ = await self.run_case(turn, [], [op])
+        self.assertEqual("committed", result.status)
+
+    async def test_explicit_english_request_uses_only_its_own_clause(self):
+        text = "Please remember that I prefer rain sounds. Tonight I want to play a game."
+        op = dict(action="add", reason="new", evidence="I prefer rain sounds", explicit=True,
+                  memory=memory("preference", "rain sounds", "User prefers rain sounds"))
+        unrequested = dict(action="add", reason="new", evidence="Tonight I want to play a game", explicit=True,
+                           memory=memory("note", "game plan", "User wants to play a game tonight"))
+        result, store, _ = await self.run_case(text, [], [op, unrequested])
+        self.assertEqual("committed", result.status)
+        self.assertEqual(1, result.counts["created"])
+        self.assertEqual("I prefer rain sounds", store.rows[0]["source"])
+
+    async def test_polite_request_can_explicitly_save_a_temporary_note(self):
+        text = "你能不能帮我把这件事记下来：周五前把借的书还回去"
+        op = dict(action="add", reason="new", evidence="周五前把借的书还回去", explicit=True,
+                  memory=memory("note", "归还借书", "用户要在周五前还书"))
+        result, store, _ = await self.run_case(text, [], [op])
+        self.assertEqual("committed", result.status)
+        self.assertEqual("周五前把借的书还回去", store.rows[0]["source"])
+
+    async def test_unpunctuated_topic_change_ends_explicit_request(self):
+        text = "记住我专注时喜欢下雨声对了晚上想看电影"
+        preference = dict(action="add", reason="new", evidence="我专注时喜欢下雨声", explicit=True,
+                          memory=memory("preference", "专注环境声", "用户专注时喜欢下雨声"))
+        note = dict(action="add", reason="new", evidence="晚上想看电影", explicit=True,
+                    memory=memory("note", "电影安排", "用户晚上想看电影"))
+        result, store, _ = await self.run_case(text, [], [preference, note])
+        self.assertEqual(1, result.counts["created"])
+        self.assertEqual("我专注时喜欢下雨声", store.rows[0]["source"])
+
+    async def test_temporary_preference_does_not_override_stable_one(self):
+        old = memory("preference", "专注声", "用户专注时喜欢下雨声")
+        op = update("用户专注时更喜欢白噪音", category="preference", key="专注声")
+        result, store, _ = await self.run_case("我今天专注先听白噪音", [old], [op], keywords=("专注",))
+        self.assertEqual("skipped", result.status)
+        self.assertEqual(old["content"], store.rows[0]["content"])
+        result, store, _ = await self.run_case("我现在专注时更喜欢白噪音", [old], [op], keywords=("专注",))
+        self.assertEqual(1, result.counts["updated"])
+        self.assertEqual([(1, op["memory"]["content"])], [(row["id"], row["content"]) for row in store.rows])
+
+    async def test_conversation_recall_checks_the_topic_and_only_reads_past_states_when_asked(self):
+        store = Store([
+            memory("habit", "专注音乐", "用户专注时听纯音乐", source="我喜欢摄影，我专注时都听纯音乐"),
+            memory("goal", "养猫计划", "用户取消了养猫计划", status="closed"),
+        ])
+        store.history = AsyncMock(return_value=[])
+        self.assertNotIn("纯音乐", await recall(store, "role", "聊聊摄影"))
+        self.assertIn("纯音乐", await recall(store, "role", "专注时我听什么"))
+        self.assertNotIn("取消了养猫", await recall(store, "role", "聊聊养猫"))
+        store.history.assert_not_called()
+        self.assertIn("取消了养猫", await recall(store, "role", "我以前的养猫计划"))
+        store.history.assert_awaited_once_with("role", 2)
+        self.assertIn("取消了养猫", await recall(store, "role", "查看我的长期记忆", list_all=True))
+
     def test_unseen_target_and_version_rejected_before_commit(self):
         row = {"id": 1, "version": 3, "status": "active", "source": "我养三只猫", **memory()}
         for batch, op in ((RecallBatch(0, (), (row,), 1), update("两只猫", expectedVersion=3)),
@@ -181,7 +315,7 @@ class V2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(r["source"] for r in batch.records))
 
     async def test_commit_conflict_never_reports_success_or_retries(self):
-        op = dict(action="add", reason="new", memory=memory())
+        op = grounded(dict(action="add", reason="new", memory=memory()), "我养三只猫")
         model = SimpleNamespace(ask=AsyncMock(side_effect=[{"items": [{"category": "relationship", "retrievalKeywords": ["猫"], "retrievalQuery": "猫"}]}, {"operations": [op]}]))
         store = Store()
         store.commit = AsyncMock(return_value=None)
@@ -211,7 +345,8 @@ class V2Tests(unittest.IsolatedAsyncioTestCase):
         active = {"id": 1, "version": 1, "status": "active", "source": "猫三只", **memory()}
         for new in (memory(key="另一个措辞"), memory("note", "事项", "用户事项")):
             with self.assertRaises(ProtocolError):
-                validate({"operations": [dict(action="add", reason="new", memory=new)]},
+                validate({"operations": [dict(action="add", reason="new", memory=new,
+                                               evidence="我养三只猫", retention="enduring_fact")]},
                          request("我养三只猫"), RecallBatch(0, (active,), (active,), 0))
 
     async def test_provider_feedback_and_background_save_share_two_calls(self):
@@ -225,7 +360,7 @@ class V2Tests(unittest.IsolatedAsyncioTestCase):
         provider.store = Store()
         llm = SimpleNamespace(response_no_stream=Mock(side_effect=[
             json.dumps({"items": [{"category": "relationship", "retrievalKeywords": ["猫"], "retrievalQuery": "猫数量"}]}),
-            json.dumps({"operations": [dict(action="add", reason="new", memory=memory())]})]))
+            json.dumps({"operations": [grounded(dict(action="add", reason="new", memory=memory()), "我养三只猫")]})]))
         provider.init_memory("role", llm, session_id="session")
         message = SimpleNamespace(role="user", content="我养三只猫", uniq_id="msg", created_at=NOW)
         feedback = await provider.prepare_memory_feedback([message], "session")

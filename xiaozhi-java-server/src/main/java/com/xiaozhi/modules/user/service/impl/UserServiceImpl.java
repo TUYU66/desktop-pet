@@ -63,6 +63,7 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
         user.setUpdateDate(LocalDateTime.now());
 
         user.setSuperAdmin(Constant.SUPER_ADMIN);
+        user.setPetSetupPending(true);
         if (!this.save(user)) throw new BusinessException(ErrorCode.INTERNAL_ERROR);
         return true;
     }

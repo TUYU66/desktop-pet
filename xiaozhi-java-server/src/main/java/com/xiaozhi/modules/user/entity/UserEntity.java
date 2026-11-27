@@ -18,4 +18,5 @@ public class UserEntity extends BaseEntity {
     private String nickname;
     private Integer status;
     private Integer superAdmin;
+    private Boolean petSetupPending;
 }

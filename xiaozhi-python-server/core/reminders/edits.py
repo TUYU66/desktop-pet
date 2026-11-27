@@ -123,6 +123,7 @@ async def submit(conn, body, mode, source, retry=False):
                 conn.schedule_edit_pending = None
                 conn.schedule_pending = None
                 conn.schedule_operation_complete = True
+                conn.schedule_write_receipt = True
                 remember(conn, 'plan', current)
                 return success(mode, current['title'], body['triggerAt'])
         elif mode == 'item':
@@ -131,6 +132,7 @@ async def submit(conn, body, mode, source, retry=False):
                 conn.schedule_edit_pending = None
                 conn.schedule_pending = None
                 conn.schedule_operation_complete = True
+                conn.schedule_write_receipt = True
                 remember(conn, 'item', current)
                 return success(mode, current['title'], body['triggerAt'])
     save_pending(conn, kind='retry', body=body, mode=mode, source=source)
@@ -161,6 +163,7 @@ async def submit(conn, body, mode, source, retry=False):
     conn.schedule_edit_pending = None
     conn.schedule_pending = None
     conn.schedule_operation_complete = True
+    conn.schedule_write_receipt = True
     remember(conn, kind, item)
     conn.logger.bind(tag=__name__).info('提醒修改已保存: action={}, id={}, triggerAt={}',
         body['action'], body['id'], body['triggerAt'])

@@ -1,0 +1,103 @@
+.overview-music-card { margin-bottom: 26px; padding: 26px clamp(18px, 3vw, 42px); border: 1px solid var(--line); border-radius: 8px; background: white; color: #252724; }
+.overview-music-card header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.overview-music-card h2, .overview-music-card h3 { margin: 0; overflow-wrap: anywhere; letter-spacing: -.035em; }
+.overview-music-card h2 { font-size: clamp(21px, 2.3vw, 31px); }
+.overview-music-card .music-space-link { display: inline-flex; gap: 6px; align-items: center; padding: 8px 14px; border-radius: 6px; white-space: nowrap; }
+.overview-music-body { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: clamp(16px, 4vw, 56px); align-items: center; margin-top: 20px; }
+.overview-music-body h3 { font-size: clamp(19px, 2vw, 27px); }
+.album-details { min-width: 0; }
+.album-details .ant-select { width: min(100%, 320px); }
+.album-details progress { width: 100%; height: 6px; display: block; margin: 16px 0 6px; accent-color: var(--mode-ink,#654295); }
+.album-time,.album-controls { display: flex; align-items: center; gap: 6px; }
+.album-time { justify-content: space-between; font-size: 12px; color: #656168; font-variant-numeric: tabular-nums; }
+.album-controls { margin-top: 8px; flex-wrap: wrap; }
+.album-details small { display: block; margin-top: 6px; }
+.album-details small button,.study-config-button { background: transparent; border: 0; color: var(--mode-ink,#34549b); cursor: pointer; }
+.study-tools { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin-bottom: 20px; }
+.study-tools .surface { padding: 20px 24px; margin: 0; }
+.study-tools h3,.study-tools p { margin: 0 0 10px; }
+.study-config-button { padding: 6px 0; font: inherit; }
+.study-log { list-style: none; margin: 0; padding: 0; max-height: 160px; overflow: auto; }
+.study-log li { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.overview-chat .chat-workspace.qq-chat { height: clamp(570px, 92vh, 840px); min-height: 0; }
+.overview-chat .mini-chat-heading { padding: 18px 24px; margin: 0; background: white; }
+@media (max-width: 600px) {
+  .overview-chat .chat-workspace.qq-chat { height: clamp(486px, 86svh, 730px); }
+  .overview-chat .mini-chat-heading { padding: 14px 16px; }
+}
+@media(max-width:600px){ .study-tools { grid-template-columns: 1fr; } }
+.overview-music-body p { margin: 6px 0 14px; color: #66645e; }
+.overview-music-card :focus-visible { outline: 2px solid #633c82; outline-offset: 3px; }
+@media (max-width: 600px) {
+  .overview-music-card { padding: 16px 12px; }
+  .overview-music-body { gap: 12px; grid-template-columns: minmax(78px, 1fr) minmax(0, 1.4fr); }
+}
+.notion-theme .conversation-hero.overview-listening .companion-welcome {
+  grid-template-columns: minmax(0, 1fr) minmax(156px, 30%);
+  gap: 20px clamp(24px, 5vw, 76px);
+  padding-top: clamp(24px, 3vw, 40px);
+}
+.overview-listening .album-details { width: 100%; max-width: 42rem; }
+.overview-listening-info h2 { font-size: clamp(20px, 2.1vw, 28px); line-height: 1.35; }
+.overview-listening .overview-track { margin-top: clamp(12px, 1.5vw, 22px); }
+.overview-track-title {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--display-font);
+  font-size: clamp(28px, 3.3vw, 42px);
+  font-weight: 700;
+  letter-spacing: -.035em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.overview-listening .overview-track-artist {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: clamp(15px, 1.45vw, 18px);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.overview-listening-controls { margin-top: clamp(15px, 2vw, 24px); }
+.overview-listening-controls .music-timeline { margin: 0; }
+.overview-listening-controls .music-timeline > .ant-slider { height: 20px; margin: 0 6px 2px; padding-block: 8px; }
+.overview-listening-controls .music-timeline > .ant-slider .ant-slider-handle { top: 8px; }
+.overview-listening-controls .music-timeline > div:last-child { color: var(--muted); font-size: 13px; }
+.overview-listening .album-controls { margin-top: 12px; gap: 8px; }
+.overview-listening .overview-volume { margin-inline-start: auto; font-size: 13px; }
+.overview-listening .overview-music-actions { margin: 16px 0 0; }
+.overview-listening .overview-music-actions .ant-btn { padding-inline: 12px; border: 1px solid var(--line); }
+.overview-listening .conversation-pet { width: min(100%, 236px); gap: 5px; padding: 0; background: transparent; }
+.overview-listening .overview-growth-label, .overview-listening .conversation-status { font-size: 13px; }
+.overview-listening .music-lyrics { margin-bottom: 26px; border: 1px solid var(--line); border-radius: 8px; }
+.overview-listening .album-jacket img { height: 100%; }
+.overview-volume { display: flex; gap: 10px; align-items: center; flex-wrap: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.overview-volume .ant-slider { width: clamp(70px, 9vw, 130px); }
+
+@media (max-width: 640px) {
+  .notion-theme .conversation-hero.overview-listening .companion-welcome {
+    grid-template: 'info artwork' auto 'controls controls' auto 'status status' auto / minmax(0, 1fr) minmax(80px, 32%);
+    gap: 14px 12px;
+    padding: 16px 14px 0;
+  }
+  .overview-listening .album-details { display: contents; }
+  .overview-listening-info { grid-area: info; min-width: 0; }
+  .overview-listening .conversation-pet { grid-area: artwork; }
+  .overview-listening-controls { grid-area: controls; min-width: 0; margin: 0; }
+  .overview-listening .conversation-status { grid-area: status; }
+}
+
+@media (max-width: 460px) {
+  .overview-listening .overview-volume { flex: 1 0 100%; margin-inline-start: 0; }
+  .overview-listening .overview-volume .ant-slider { flex: 1; max-width: 150px; }
+}
+
+.bound-study-playlist { display: flex; align-items: center; gap: 10px; }
+.bound-study-playlist { margin: 10px 0; }
+.bound-study-playlist img { width: 42px; height: 42px; border-radius: 6px; object-fit: cover; }
+.study-playlist-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.overview-playlist-toolbar { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.overview-playlist-tracks { max-height: min(55dvh, 32rem); overflow-y: auto; overscroll-behavior: contain; }
+.overview-playlist-tracks .netease-playlist-filter { margin: 8px 0 12px; }
+.overview-playlist-tracks .music-track { gap: 10px; padding: 10px 4px; }
+.overview-playlist-tracks .music-track-title { overflow-wrap: anywhere; }
+.overview-playlist-tracks .music-track > .ant-btn { flex-shrink: 0; }

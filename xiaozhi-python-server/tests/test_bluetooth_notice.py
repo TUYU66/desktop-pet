@@ -42,7 +42,7 @@ class BluetoothNoticeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(['start', 'sentence_start', 'stop'], events)
             conn.tts.to_tts.assert_called_once_with('App 已连接，进入蓝牙控制模式。')
             audio.assert_awaited_once_with(conn, [b'opus'])
-            self.assertEqual('App 已连接，进入蓝牙控制模式。', conn.report_queue.get_nowait()[1])
+            self.assertTrue(conn.report_queue.empty())
             self.assertTrue(self.acknowledgements(conn)[-1]['played'])
             await handle_event(conn, self.event())
             self.assertEqual(1, conn.tts.to_tts.call_count)

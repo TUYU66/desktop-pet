@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from test_memory_v2 import Store, memory, NOW
+from test_memory_v2 import Store, memory, grounded, NOW
 from core.providers.memory.memory_v2.models import CommitConflict, StoreUnavailable, RetrievalIntent
 from core.providers.memory.memory_v2.recall import recall
 from core.providers.memory.memory_v2.retriever import read_snapshot, retrieve
@@ -21,7 +21,9 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         provider.store = store or Store()
         responses = [
             {"items": [{"retrievalKeywords": ["猫"], "retrievalQuery": "猫数量"}]},
-            {"operations": operations if operations is not None else [dict(action="add", reason="new", memory=memory())]},
+            {"operations": operations if operations is not None else [
+                grounded(dict(action="add", reason="new", memory=memory()), "我养三只猫"),
+            ]},
         ]
         provider.init_memory("role", SimpleNamespace(response_no_stream=Mock(
             side_effect=[json.dumps(r, ensure_ascii=False) for r in responses])), session_id="session")

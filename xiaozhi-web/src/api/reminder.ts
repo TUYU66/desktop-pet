@@ -32,6 +32,5 @@ export const saveReminderMusicSettings = (settings: { musicVolume?: number; musi
 export const createReminder = (data: { requestId: string; deviceId: string; title: string; seconds?: number; triggerAt?: number; recurrence?: string }) => request.post<unknown, { data: CreationReceipt }>('/reminders', data);
 export const reminderAction = (item: Reminder, action: 'confirm' | 'snooze' | 'cancel', seconds = 300) =>
   request.post(`/reminders/${item.id}/actions`, { version: item.version, action, seconds });
-export const reminderPresented = (item: Reminder) => request.post(`/reminders/${item.id}/presented`, { dueAt: item.dueAt });
 export const changeReminder = (item: Reminder, title: string, triggerAt: number) => request.post(`/reminders/${item.id}/actions`, { version: item.version, action: 'edit', title, triggerAt });
 export const planAction = (item: ReminderPlan, action: string, values?: { title: string; triggerAt: number; recurrence: string }) => request.post(`/reminders/plans/${item.id}/actions`, { version: item.version, action, ...values });

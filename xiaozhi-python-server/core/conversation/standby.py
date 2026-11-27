@@ -133,6 +133,9 @@ async def request_standby(conn, *, idle=False):
     conn._idle_standby_reply = idle
     conn.sentence_id = uuid.uuid4().hex
     sentence = conn.sentence_id
+    from core.reporting.chat_reports import service_feedback
+    original = getattr(conn, "last_reported_input", ("", 0))[0]
+    service_feedback(conn, sentence, original if not idle and exit_requested(original, getattr(conn, "config", {}).get("customWakeWord", "")) else None)
     conn.standby_after_sentence = sentence
     conn.task_followup_sentence = None
     conn.return_to_standby = True
@@ -147,7 +150,10 @@ async def request_standby(conn, *, idle=False):
         return True
     from core.providers.tts.dto.dto import TTSMessageDTO, SentenceType, ContentType
     conn.client_is_speaking = True
-    text = '我先待命啦，需要我再叫我。' if idle else '好，我先歇会儿，需要我再叫我。'
+    from core.conversation.personality import voice_line
+    scene = 'standby.idle' if idle else 'standby.requested'
+    fallback = '我先待命啦，需要我再叫我。' if idle else '好，我先歇会儿，需要我再叫我。'
+    text = voice_line(conn, scene, fallback)
     from core.utils.dialogue import Message
     if getattr(conn, 'dialogue', None) is not None:
         conn.dialogue.put(Message(role='assistant', content=text))
@@ -202,6 +208,9 @@ async def maybe_idle_standby(conn, now=None):
     if music and music.state in ('loading', 'playing'): return False
     try: seconds=float(conn.config.get('standby_idle_seconds',30))
     except (ValueError,TypeError): seconds=30
+    workspace = getattr(getattr(conn, 'server', None), 'workspace_mode', None)
+    if workspace is not None and workspace.state["mode"] == "chat":
+        seconds = 300
     if seconds<=0: return False
     seconds=max(10,min(seconds,600))
     last=getattr(conn,'last_conversation_activity',None)

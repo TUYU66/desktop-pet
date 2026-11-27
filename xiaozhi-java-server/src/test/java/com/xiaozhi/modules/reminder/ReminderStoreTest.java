@@ -88,7 +88,8 @@ class ReminderStoreTest {
     @Test void staleDispatchReceiptCannotOverwriteNewAttempt() {
         JdbcTemplate jdbc=mock(JdbcTemplate.class); var store=new ReminderStore(jdbc);
         store.finish(item("scheduled",2),"attempt","sent",null,2000);
-        verify(jdbc,never()).update(anyString(),any(Object[].class));
+        verify(jdbc).update(contains("INSERT INTO companion_reminder_delivery"),eq(7L),eq("attempt"));
+        verify(jdbc,never()).update(contains("UPDATE user_reminder"),any(Object[].class));
     }
     @Test void recoveryMarksUncertainAndExpiresOverdueWithoutResending() {
         JdbcTemplate jdbc=mock(JdbcTemplate.class); var store=new ReminderStore(jdbc);

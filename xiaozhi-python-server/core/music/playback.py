@@ -9,12 +9,15 @@ import shutil
 import sys
 import time
 import uuid
+from core.conversation.personality import voice_line
 from .library import MusicLibrary, SongNotFound, normalize, local_details
 from .netease import netease, song_id, song_query, liked_playlist_name
 from .selection import recording_choices, original_choice, unrequested_variant
 from .lyrics import LyricsTimeline
+from .listening import ListenProgress
 
 PLAYBACK_MODES = {'sequence':'顺序播放', 'shuffle':'随机播放', 'single':'单曲循环'}
+MAX_TRACK_REOPENS = 4
 
 
 class MusicPlayer:
@@ -24,10 +27,12 @@ class MusicPlayer:
         self.track = None
         self.playlist_artist = None
         self.position = 0.0
+        self.listen = ListenProgress()
         self.state = 'stopped'
         self.error = ''
         self.task = None
         self.stream_id = None
+        self.seek_display_stream = None
         self.playback_stop = asyncio.Event()
         self.preparing = None
         self.preparing_source = None
@@ -52,7 +57,7 @@ class MusicPlayer:
         self.online_playlist_name = ''
         self.sessions = {}
 
-    SESSION_FIELDS = ('track', 'playlist_artist', 'position', 'state', 'error', 'volume',
+    SESSION_FIELDS = ('track', 'playlist_artist', 'position', 'listen', 'state', 'error', 'volume',
         'mode', 'shuffle_queue', 'shuffle_played', 'history', 'history_index',
         'pending_history_index', 'online_queue', 'online_generation', 'online_playlist_id', 'online_playlist_name')
 
@@ -70,7 +75,7 @@ class MusicPlayer:
         await self.halt(self.state != 'stopped')
         self.sessions[self.source] = {key:getattr(self, key) for key in self.SESSION_FIELDS}
         saved = self.sessions.pop(source, {})
-        defaults = dict(track=None, playlist_artist=None, position=0., state='stopped', error='',
+        defaults = dict(track=None, playlist_artist=None, position=0., listen=ListenProgress(), state='stopped', error='',
             volume=70, mode='sequence', shuffle_queue=[], shuffle_played=set(), history=[],
             history_index=-1, pending_history_index=None, online_queue=[], online_generation=None,
             online_playlist_id=None, online_playlist_name='')
@@ -149,10 +154,12 @@ class MusicPlayer:
         self.shuffle_played.add(track_id)
         self.shuffle_queue = [i for i in self.shuffle_queue if i != track_id]
 
-    async def halt(self, paused=True, for_chat=False):
+    async def halt(self, paused=True, for_chat=False, seeking=False):
         # A cancel can race with a completed PCM read on Python 3.10. Keep an
         # independent stop signal so the audio loop cannot resume after that race.
         self.interrupted_for_chat = for_chat
+        if seeking:
+            self.seek_display_stream = self.stream_id
         self.playback_stop.set()
         task = self.task
         if task and not task.done():
@@ -170,6 +177,9 @@ class MusicPlayer:
             await asyncio.gather(task, return_exceptions=True)
         if self.task is task:
             self.task = None
+        # The replacement task can be cancelled before its coroutine even starts.
+        if not seeking and self.seek_display_stream:
+            await self.finish_seek_display()
         self.state = 'paused' if paused and self.track else 'stopped'
         if not paused:
             self.position = 0
@@ -188,8 +198,69 @@ class MusicPlayer:
         await asyncio.gather(pending['task'], return_exceptions=True)
 
     async def command(self, action, track_id=None, name=None, volume=None, after_sentence=None, mode=None,
-            source=None, artist=None, title=None, playlist_id=None, position=None, playlist_name=None, playlist_kind=None):
+            source=None, artist=None, title=None, playlist_id=None, position=None, playlist_name=None, playlist_kind=None,
+            study_playlist=None):
         preparing = action in ('play', 'resume', 'next', 'previous', 'seek')
+        workspace = getattr(getattr(self.conn, "server", None), "workspace_mode", None)
+        if after_sentence and workspace and workspace.state["mode"] == "study":
+            session = await workspace.study()
+            study_playlist = (session or {}).get("lightPlaylist")
+            if not study_playlist:
+                raise ValueError(voice_line(self.conn, "study.playlist_missing", "先在专注面板绑定一张纯音乐歌单吧。"))
+            selected_source = "local" if study_playlist == "local" else "netease"
+            if action == "search" or playlist_name is not None or playlist_kind or (source and source != selected_source):
+                raise ValueError("专注模式可以播放绑定的歌单。想自由点歌，可以说切换到音乐模式。")
+            source = selected_source
+            if action == "play":
+                playlist_id = None if source == "local" else study_playlist
+                if name and name not in ("random", "纯音乐", "轻音乐", "点纯音乐", "点轻音乐"):
+                    conditions = song_query(name)
+                    artist, title = conditions.get("artist"), conditions.get("title")
+                if artist or title:
+                    revision = self.command_revision
+                    if source == "local":
+                        rows = await asyncio.to_thread(self.library.search, artist, title)
+                    else:
+                        client = netease(self.conn.config)
+                        offset = 0
+                        while True:
+                            page = await client.playlist_songs(playlist_id, offset=offset, query=" ".join(filter(None, (artist, title))))
+                            rows = [row for row in page["items"] if (not title or normalize(title) in normalize(row["title"]))
+                                    and (not artist or normalize(artist) in normalize(row["artist"]))]
+                            if rows or not page["hasMore"] or page["nextOffset"] <= offset:
+                                break
+                            offset = page["nextOffset"]
+                    if revision != self.command_revision or workspace.state["mode"] != "study":
+                        raise ValueError("播放状态已变化，请重新点歌。")
+                    if not rows:
+                        self.conn.study_song_offer = (self.conn.session_id, workspace.state["revision"], time.monotonic(),
+                                                     {"artist": artist, "title": title}, session.get("id"))
+                        from core.conversation.workspace_mode import study_exit_notice
+                        notice = study_exit_notice(session["status"])
+                        notice = notice + "。" if notice else ""
+                        fallback = f"当前歌单里没有这首歌。{notice}要切到音乐模式播放吗？"
+                        raise ValueError(voice_line(self.conn, "study.song_missing", fallback, notice=notice))
+                    track_id = rows[0]["id"]
+                name = artist = title = None
+        if study_playlist is not None:
+            study = await workspace.study() if workspace else None
+            local = study_playlist == "local"
+            selected_source = "local" if local else "netease"
+            current_playlist = "local" if self.source == "local" else self.online_playlist_id
+            if (not workspace or workspace.state["mode"] != "study" or not study or not study_playlist or study["lightPlaylist"] != study_playlist or source != selected_source
+                    or action not in ("play","pause","stop","resume","next","previous","mode","volume")
+                    or (action == "play" and playlist_id != (None if local else study_playlist))
+                    or (track_id and str(track_id).startswith("netease:") != (not local))
+                    or (action not in ("play", "mode", "volume") and current_playlist != study_playlist)):
+                raise ValueError("请先选择并播放当前专注歌单")
+            if action == "mode" or (action == "play" and mode is not None):
+                study = await workspace.study("playback_mode", study.get("id"), playlist=study_playlist, playback_mode=mode)
+                if action == "mode":
+                    return dict(self.status(), studyPlaybackMode=study["playbackMode"])
+            if action == "play" and mode is None:
+                mode = study.get("playbackMode", "sequence")
+        elif preparing and workspace is not None and (workspace.state["mode"] != "music" or workspace.lock.locked()):
+            raise ValueError("请先切换到音乐模式")
         started_at = time.monotonic()
         if preparing:
             self.command_revision += 1
@@ -376,7 +447,8 @@ class MusicPlayer:
                 elif action == 'mode':
                     if mode not in PLAYBACK_MODES: raise ValueError('请选择顺序播放、随机播放或单曲循环')
                     saved['mode'] = mode; saved['shuffle_queue'] = []; saved['shuffle_played'] = set()
-                elif action == 'stop': saved['state'] = 'stopped'; saved['position'] = 0
+                elif action == 'stop':
+                    saved.update(state='stopped', position=0, listen=ListenProgress())
                 return self.status()
             # Fetch metadata before switching, so a failed selection keeps the other player intact.
             online_target = None; online_ids = None; online_epoch = None; online_playlist = None
@@ -423,6 +495,8 @@ class MusicPlayer:
                 return self.status()
             if action in ('pause', 'stop'):
                 await self.halt(action == 'pause')
+                if action == 'stop':
+                    self.listen = ListenProgress()
                 return self.status()
             if action not in ('play', 'resume', 'next', 'previous'):
                 raise ValueError('不支持的音乐操作')
@@ -448,6 +522,8 @@ class MusicPlayer:
                 if self.source == 'netease': target = await netease(self.conn.config).track(target['id'])
                 position = 0
             else:
+                if self.source == 'local' and mode is not None:
+                    self.mode = mode
                 if self.source == 'netease':
                     target = online_target
                     if whole_playlist or online_ids != self.online_queue or online_epoch != self.online_generation or mode is not None and mode != self.mode:
@@ -475,7 +551,7 @@ class MusicPlayer:
                     self.shuffle_queue = []
                     self.shuffle_played.clear()
                 position = 0
-            await self.halt()
+            await self.halt(seeking=self.state == "playing" and not after_sentence)
             if navigation is not None:
                 self.pending_history_index = navigation.pending_history_index
                 # A natural track change may append history during metadata IO.
@@ -486,6 +562,8 @@ class MusicPlayer:
                 self.shuffle_queue = navigation.shuffle_queue
                 self.shuffle_played = navigation.shuffle_played
             self.track, self.position, self.error = target, position, ''
+            if action != 'resume':
+                self.listen = ListenProgress()
             self.playlist_artist = playlist_artist
             self.state = 'loading'
             self.interrupted_for_chat = False
@@ -517,18 +595,26 @@ class MusicPlayer:
             if not duration or position>duration: raise ValueError('进度超出歌曲时长，或时长尚未读取')
             position = min(position, max(0, duration-.15))
             if saved is not None:
+                saved['listen'].complete_from_start = False
                 saved['position'] = position; saved['state'] = 'paused'; saved['error'] = ''
                 return self.status()
             if self.state == 'loading': raise ValueError('歌曲正在准备播放，请稍后调整进度')
             playing = self.state == 'playing'
-            await self.halt()
+            await self.halt(seeking=playing)
             self.position = position; self.error = ''
+            self.listen.complete_from_start = False
             if playing:
                 self.state = 'loading'; self.awaiting_sentence = None
                 self.speech_ready = asyncio.Event(); self.speech_ready.set()
                 self.playback_stop = asyncio.Event()
                 self.task = asyncio.create_task(self.run(), name='local-music-player')
             return self.status()
+
+    async def finish_seek_display(self):
+        stream, self.seek_display_stream = self.seek_display_stream, None
+        if stream and not self.closing and stream == self.conn.sentence_id:
+            from core.handle.sendAudioHandle import send_tts_message
+            await asyncio.wait_for(send_tts_message(self.conn, 'stop', media='music', stream_id=stream), 2)
 
     async def read_frame(self, stream, size):
         # asyncio.wait preserves external cancellation even if the read completes
@@ -576,6 +662,7 @@ class MusicPlayer:
             rate = conn.sample_rate
             frame_size = int(rate * .06)
             encoder = opus.Encoder(rate, 1, opus.APPLICATION_AUDIO)
+            reopens = 0
             while not conn.stop_event.is_set() and not stopped.is_set():
                 self.state = 'loading'
                 inputs = []
@@ -589,14 +676,19 @@ class MusicPlayer:
                     lyrics_task = asyncio.create_task(client.lyrics(self.track['id']), name='music-lyrics')
                     audio = await client.play_url(self.track['id'])
                     client.current(self.online_generation)
-                    inputs = ['-protocol_whitelist', 'http,https,tcp,tls,crypto', '-rw_timeout', '15000000']
+                    inputs = ['-protocol_whitelist', 'http,https,tcp,tls,crypto', '-rw_timeout', '15000000',
+                              '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '2']
                 else:
                     meta = await local_details(self.track)
                     timeline = LyricsTimeline(meta)
                     self.track = dict(self.track, **{key:value for key,value in meta.items() if key in ('durationMs','cover','album')})
                     audio = str(self.track['_path'])
                 if stopped.is_set(): break
-                process = await asyncio.create_subprocess_exec('ffmpeg', '-nostdin', '-v', 'error', *inputs, '-ss', str(self.position), '-i', audio, '-vn', '-f', 's16le', '-ar', str(rate), '-ac', '1', 'pipe:1', stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+                seek_args = ['-ss', str(self.position)]
+                # For a short network read, decode from the start and discard up
+                # to the saved position instead of trusting the same seek index.
+                source_args = ['-i', audio, *seek_args] if reopens else [*seek_args, '-i', audio]
+                process = await asyncio.create_subprocess_exec('ffmpeg', '-nostdin', '-v', 'error', *inputs, *source_args, '-vn', '-f', 's16le', '-ar', str(rate), '-ac', '1', 'pipe:1', stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
                 if stopped.is_set(): break
                 begin_interaction(conn)
                 conn.sentence_id = str(uuid.uuid4())
@@ -606,6 +698,7 @@ class MusicPlayer:
                 conn.client_is_speaking = True
                 started = True
                 await send_tts_message(conn, 'start', media='music', music_title=self.track['name'])
+                self.seek_display_stream = None
                 last_caption = None
 
                 async def display_lyric():
@@ -658,6 +751,7 @@ class MusicPlayer:
                     await asyncio.wait_for(conn.audio_rate_controller.queue_empty_event.wait(), 10)
                     if stopped.is_set(): break
                     self.position += samples / rate
+                    await self.listen.delivered(samples, rate, conn.logger)
                     sent = True
                     conn.last_activity_time = time.time() * 1000
                 if conn.client_abort or stopped.is_set():
@@ -666,16 +760,36 @@ class MusicPlayer:
                 else:
                     await asyncio.wait_for(process.wait(), 5)
                     if stopped.is_set(): break
+                    duration = (self.track.get('durationMs') or 0) / 1000
+                    incomplete = duration - self.position > max(1, min(3, duration * .01))
+                    conn.logger.bind(tag=__name__).info(
+                        '音乐音源结束: source={}, track={}, position_s={:.2f}, duration_s={:.2f}, exit={}, retry={}',
+                        self.source, self.track['name'], self.position, duration, process.returncode, reopens)
+                    if self.source == 'netease' and incomplete and sent and reopens < MAX_TRACK_REOPENS:
+                        await asyncio.wait_for(_wait_for_audio_completion(conn), 10)
+                        if lyrics_task:
+                            lyrics_task.cancel()
+                            await asyncio.gather(lyrics_task, return_exceptions=True)
+                            lyrics_task = None
+                        reopens += 1
+                        continue
+                    if incomplete:
+                        raise ValueError('音源提前结束，已保留进度，请检查音源或重试')
                     if process.returncode or not sent:
                         raise ValueError('网易云音源读取失败，请检查网络或重新播放' if self.source == 'netease' else 'MP3 解码失败，请检查音乐文件')
                     await asyncio.wait_for(_wait_for_audio_completion(conn), 10)
                     if stopped.is_set(): break
+                    if not conn.stop_event.is_set() and not conn.client_abort:
+                        await self.listen.delivered(0, rate, conn.logger, finished=True)
                     tracks = self.playlist()
                     if not tracks:
                         self.state = 'stopped'
                         self.position = 0
+                        self.listen = ListenProgress()
                         break
                     self.track = self.advance(automatic=True)
+                    reopens = 0
+                    self.listen = ListenProgress()
                     self.position = 0
                     process = None
                     if lyrics_task:
@@ -715,13 +829,15 @@ class MusicPlayer:
                         try:
                             from core.handle.sendAudioHandle import send_tts_message
                             from core.conversation.standby import enter_standby, supports_standby, conversation_awake
-                            if not self.closing:
+                            if not self.closing and self.seek_display_stream != music_stream:
                                 await asyncio.wait_for(send_tts_message(conn, 'stop', media='music_interrupted' if self.interrupted_for_chat else 'music'), 2)
                                 if (not self.interrupted_for_chat and supports_standby(conn)
                                         and not conversation_awake(conn)):
                                     await asyncio.wait_for(enter_standby(conn), 2)
                         except Exception:
                             pass
+                    elif not started and self.seek_display_stream:
+                        await self.finish_seek_display()
                 finally:
                     self.stream_id = None
                     if owned:
@@ -742,11 +858,12 @@ async def pause_for_chat(conn, for_chat=True):
         if for_chat:
             conn.return_to_standby = False
 
-async def prompt_music_control(conn):
-    """Ask for a playback action without treating the prompt as user input."""
+async def prompt_music_control(conn, *, playing):
+    """Offer music actions once per wake, using playback state before interruption."""
     from core.handle.sendAudioHandle import send_tts_message
     from core.providers.tts.dto.dto import TTSMessageDTO, SentenceType, ContentType
     from core.conversation.standby import begin_interaction
+    from core.conversation.workspace_mode import wake_greeting
     begin_interaction(conn, awake=True)
     conn.return_to_standby = False
     conn.client_abort = False
@@ -755,10 +872,11 @@ async def prompt_music_control(conn):
     conn.task_followup_sentence = conn.sentence_id
     conn.music_wake_prompt_until = time.monotonic() + 5
     conn.client_is_speaking = True
-    conn.logger.bind(tag=__name__).info('音乐唤醒：已暂停歌曲，询问播放操作')
+    conn.logger.bind(tag=__name__).info('音乐唤醒：唤醒前正在播放={}', playing)
     await send_tts_message(conn, 'start')
+    prompt = wake_greeting(conn, playing=playing)
     for kind, content in ((SentenceType.FIRST, None),
-                          (SentenceType.MIDDLE, '想暂停、继续播放，还是切换上一首、下一首？也可以调整音乐音量。'),
+                          (SentenceType.MIDDLE, prompt),
                           (SentenceType.LAST, None)):
         conn.tts.tts_text_queue.put(TTSMessageDTO(sentence_id=conn.sentence_id, sentence_type=kind,
             content_type=ContentType.TEXT if content else ContentType.ACTION, content_detail=content))

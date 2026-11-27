@@ -2,7 +2,6 @@
 import unittest
 
 from core.utils.dialogue import Dialogue, Message, saved_memory_recall_answer
-from legacy_memory.mem_local_short import format_memories
 
 
 class DialogueMemoryTests(unittest.TestCase):
@@ -40,7 +39,7 @@ class DialogueMemoryTests(unittest.TestCase):
         self.assertIn(r"D:\new\1", str(messages[-2]["content"]))
 
     def test_direct_recall_only_uses_saved_records(self):
-        snapshot = format_memories([{"content": "用户养了两只猫"}])
+        snapshot = "- [active; 陈述于2026-11-26] 用户养了两只猫"
         for query in ("你记住了我什么？", "你还记得我什么", "我的长期记忆有哪些", "查看我的长期记忆"):
             answer = saved_memory_recall_answer(query, snapshot)
             self.assertIn("用户养了两只猫", answer)

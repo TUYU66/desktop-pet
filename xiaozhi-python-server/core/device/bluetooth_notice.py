@@ -164,7 +164,8 @@ async def _speak(conn, text, pending):
         await send_tts_message(conn, 'sentence_start', text, stream_id=sentence)
         from core.reporting.chat_reports import enqueue_tts_report
         from core.utils.dialogue import Message
-        enqueue_tts_report(conn, text, [audio] if isinstance(audio, bytes) else list(audio))
+        if not pending['key'][2]:
+            enqueue_tts_report(conn, text, [audio] if isinstance(audio, bytes) else list(audio))
         conn.dialogue.put(Message(role='assistant', content=text))
         await sendAudio(conn, audio)
         if not current():

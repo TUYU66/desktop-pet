@@ -6,13 +6,13 @@ gsap.registerPlugin(useGSAP);
 
 // Reveal meaningful groups once per route mount, including asynchronously loaded
 // panels. Polling text updates never replay an entrance or change scroll position.
-const groups = '.page-heading, .music-heading, .companion-welcome, .live-device-panel, .recent-conversations, .memory-group, .memory-empty, .reminder-create, .reminder-plans, .reminder-queue, .reminder-pending, .reminder-history, .settings-card, .settings-preview, .avatar-settings, .music-player-details, .music-collection, .netease-search, .chat-date-toolbar, .composer';
+const groups = '.page-heading, .music-heading, .companion-welcome, .live-device-panel, .recent-conversations, .memory-group, .memory-empty, .settings-card, .avatar-settings, .music-player-details, .music-collection, .netease-search, .chat-date-toolbar, .composer';
 
 export default function MotionPage({ children }: { children: ReactNode }) {
   const root = useRef<HTMLDivElement>(null);
   useGSAP(() => {
     const media = gsap.matchMedia();
-    media.add('(min-width: 761px) and (prefers-reduced-motion: no-preference)', () => {
+    media.add('(min-width: 761px)', () => {
       const scope = root.current!;
       scope.classList.add('motion-enhanced');
       const seen = new WeakSet<Element>();
@@ -82,5 +82,12 @@ export default function MotionPage({ children }: { children: ReactNode }) {
     });
     return () => media.revert();
   }, { scope: root });
-  return <div ref={root} className="page-motion">{children}</div>;
+  return <div ref={root} className="page-motion" onPointerMove={event => {
+    if (event.pointerType !== 'mouse' || !(event.target instanceof Element)) return;
+    const card = event.target.closest<HTMLElement>('.companion-welcome, .overview-music-card, .music-player');
+    if (!card) return;
+    const box = card.getBoundingClientRect();
+    card.style.setProperty('--spot-x', `${event.clientX - box.left}px`);
+    card.style.setProperty('--spot-y', `${event.clientY - box.top}px`);
+  }}>{children}</div>;
 }

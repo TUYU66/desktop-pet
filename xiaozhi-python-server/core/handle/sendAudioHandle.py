@@ -54,6 +54,8 @@ async def sendAudioMessage(conn: "ConnectionHandler", sentenceType, audios, text
 
     await sendAudio(conn, audios)
     if audios:
+        if sentence_id and getattr(conn, "growth_sentence", None) == sentence_id:
+            conn.growth_audio_sentence = sentence_id
         from core.conversation.requests import response_progress
         response_progress(conn, sentence_id)
     pending_chassis = getattr(conn, "pending_chassis_action", None)
@@ -90,6 +92,13 @@ async def sendAudioMessage(conn: "ConnectionHandler", sentenceType, audios, text
                         return
                 else:
                     conn.logger.bind(tag=TAG).warning("动作播报未完成，已取消动作")
+            if (sentence_id and getattr(conn, "growth_sentence", None) == sentence_id
+                    and getattr(conn, "growth_audio_sentence", None) == sentence_id
+                    and conn.sentence_id == sentence_id and not conn.client_abort
+                    and not conn.stop_event.is_set()
+                    and getattr(conn, "input_generation", 0) == finishing_generation):
+                from core.conversation.growth import save_completed
+                await save_completed(conn, conn.growth_turn_id)
             if (should_standby and conn.sentence_id == sentence_id
                     and (conn.close_after_chat or getattr(conn, 'return_to_standby', False))):
                 from core.conversation.standby import enter_standby
@@ -105,12 +114,18 @@ async def sendAudioMessage(conn: "ConnectionHandler", sentenceType, audios, text
                 conn.tts_finishing_task = None
 
 
-def _queue_chassis_outcome(conn, pending, text):
+def _queue_chassis_outcome(conn, pending, text, *, confirmed=False):
     """Keep the actual device outcome in speech, frontend TTS and dialogue."""
     if conn.client_abort or conn.stop_event.is_set() or conn.sentence_id != pending["sentence_id"]:
         return False
     from core.providers.tts.dto.dto import TTSMessageDTO, ContentType
     from core.utils.dialogue import Message
+    from core.reporting.chat_reports import service_feedback
+    sentence = pending["sentence_id"]
+    if confirmed:
+        service_feedback(conn, sentence, pending.get("receipt_input"))
+    else:
+        conn.service_sentences = tuple(s for s in getattr(conn, 'service_sentences', ()) if s != sentence)
     conn.dialogue.put(Message(role="assistant", content=text))
     conn.tts.store_tts_text(pending["sentence_id"], text)
     for kind, content in ((SentenceType.FIRST, None),
@@ -124,7 +139,7 @@ def _queue_chassis_outcome(conn, pending, text):
 
 async def _confirm_chassis_for_music(conn, pending):
     """Bound the entire status check, not eight independent five-second calls."""
-    from core.api.volume_handler import VolumeHandler
+    from core.api.device_mcp_handler import DeviceMcpHandler
     expected_stopped = pending["name"].endswith("rest")
 
     async def check_status():
@@ -133,7 +148,7 @@ async def _confirm_chassis_for_music(conn, pending):
             await asyncio.sleep(0.5)
             if conn.client_abort or conn.stop_event.is_set() or conn.sentence_id != pending["sentence_id"]:
                 return False
-            status = json.loads(await VolumeHandler()._call(conn, "self.chassis.get_status", {}))
+            status = json.loads(await DeviceMcpHandler()._call(conn, "self.chassis.get_status", {}))
             if conn.client_abort or conn.stop_event.is_set() or conn.sentence_id != pending["sentence_id"]:
                 return False
             good = (status.get("connected") and status.get("statusValid")
@@ -195,7 +210,7 @@ async def _run_chassis_after_speech(conn: "ConnectionHandler", pending: dict):
             conn.logger.bind(tag=TAG).info(f"顺序动作：前一步已确认，执行 {next_action}")
             enqueue_tool_report(conn, next_action, {})
             return await _run_chassis_after_speech(conn, {
-                "sentence_id": pending["sentence_id"], "name": next_action, "arguments": {}})
+                "sentence_id": pending["sentence_id"], "name": next_action, "arguments": {}, "receipt_input": pending.get("receipt_input")})
         if pending.get("play_music_after"):
             # Firmware now returns explicit completion; fail closed on any
             # rejection/unknown response rather than treating isError=false as success.
@@ -216,7 +231,9 @@ async def _run_chassis_after_speech(conn: "ConnectionHandler", pending: dict):
             await music.command(action, after_sentence=pending["sentence_id"])
             conn.logger.bind(tag=TAG).info("组合指令：动作已接受且电机状态已核对，音乐已排队: action={}", action)
         from core.conversation.feedback import chassis_outcome
-        return _queue_chassis_outcome(conn, pending, chassis_outcome(pending['name'],outcome))
+        spoken = chassis_outcome(pending['name'], outcome)
+        return _queue_chassis_outcome(conn, pending, spoken, confirmed=raw_outcome in (
+            *completed_turns.values(), '起立完成。', '休息完成。', '已经站稳，蓝牙控制已开启，可以用手机 App 操控了。'))
     except Exception as exc:
         conn.logger.bind(tag=TAG).error(f"播报后执行动作 {pending['name']} 失败: {exc}")
         action_progress(conn, pending['sentence_id'], waiting=False, unconfirmed=True)
@@ -446,7 +463,7 @@ async def _send_sentence_start(conn, text, sentence_id, report_text=False):
             and not getattr(getattr(conn, 'tts', None), 'report_on_last', False)):
         # This callback follows queued audio, rather than synthesis completion.
         from core.reporting.chat_reports import enqueue_tts_report
-        enqueue_tts_report(conn, text, [])
+        enqueue_tts_report(conn, text, [], sentence_id)
 
 
 async def send_tts_message(conn: "ConnectionHandler", state, text=None, media=None, stream_id=None, music_title=None):

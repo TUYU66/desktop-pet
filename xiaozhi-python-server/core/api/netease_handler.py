@@ -63,7 +63,7 @@ class NeteaseHandler:
             elif operation == 'songs' and request.method == 'GET':
                 data = await self.client.playlist_songs(request.query.get('playlistId', ''), self.offset(request), query=request.query.get('query', ''))
             elif operation == 'search' and request.method == 'GET':
-                data = await self.client.search(request.query.get('artist'), request.query.get('title'), self.offset(request))
+                data = await self.client.search(request.query.get('artist'), request.query.get('title'), self.offset(request), query=request.query.get('query'))
             elif operation == 'lyrics' and request.method == 'GET':
                 data = await self.client.lyrics(request.query.get('trackId', ''))
             elif operation == 'download' and request.method == 'POST':

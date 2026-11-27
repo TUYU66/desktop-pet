@@ -3,13 +3,13 @@ import asyncio
 import json
 import time
 from aiohttp import web
-from core.api.volume_handler import VolumeHandler
+from core.api.device_mcp_handler import DeviceMcpHandler
 from core.utils.service_auth import device_service_authorized
 
 EXPRESSIONS={'neutral','happy','laughing','loving','angry','sad','crying','tired','sleepy','confused','curious','surprised','shy','confident','winking','peek_left','peek_right','daydream','yawn'}
 TOOLS={'volume':'self.audio_speaker.set_volume','brightness':'self.screen.set_brightness','expression':'self.face.set_expression','colors':'self.face.set_colors'}
 
-class DevicePanelHandler(VolumeHandler):
+class DevicePanelHandler(DeviceMcpHandler):
     def __init__(self, ws_server):
         super().__init__(ws_server)
         self.locks={}

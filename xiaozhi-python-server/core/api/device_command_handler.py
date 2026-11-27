@@ -43,9 +43,9 @@ class DeviceCommandHandler:
             mcp_id = str(uuid.uuid4())
             if not isinstance(args, dict) or tool_name == 'self.chassis.calibration':
                 return web.json_response({'code': 400, 'msg': '请使用专用控制面板'}, status=400)
-            from core.api.volume_handler import VolumeHandler
+            from core.api.device_mcp_handler import DeviceMcpHandler
             try:
-                result = await VolumeHandler()._call(handler, tool_name, args)
+                result = await DeviceMcpHandler()._call(handler, tool_name, args)
                 return web.json_response({'code': 0, 'msg': '设备已返回结果，请以实际结果为准',
                     'data': {'id': mcp_id, 'tool': tool_name, 'confirmation': 'device_ack', 'result': result}})
             except Exception:
@@ -57,7 +57,7 @@ class DeviceCommandHandler:
             return web.json_response({"code": 500, "msg": str(e)}, status=500)
 
     async def handle_reload(self, request: web.Request) -> web.Response:
-        """热重载用户配置（prompt/wakeWords/voice），由 Java 后端在保存配置后调用"""
+        """从 Java 保存的用户配置热重载角色与唤醒词。"""
         if not device_service_authorized(request):
             return web.json_response({'code': 403, 'msg': '无权更新设备配置'}, status=403)
         try:
@@ -100,6 +100,7 @@ class DeviceCommandHandler:
 
     async def _apply_when_idle(self, handler):
         import asyncio
+        from core.conversation.personality import role_voice
         from core.utils.prompt_manager import PromptManager
         try:
             while not handler.stop_event.is_set():
@@ -115,7 +116,7 @@ class DeviceCommandHandler:
                 try:
                     # Only a role change requires reinitializing role-scoped memory.
                     role_changed = pending.get('activeRole', handler.config.get('activeRole')) != handler.config.get('activeRole')
-                    for key in ('prompt', 'wakeup_words', 'voice', 'activeRole', 'roles'):
+                    for key in ('prompt', 'wakeup_words', 'activeRole', 'roles'):
                         if key in pending: handler.config[key] = pending[key]
                     handler.pending_runtime_config = None
                     if role_changed:
@@ -126,8 +127,8 @@ class DeviceCommandHandler:
                     handler.prompt_manager = PromptManager(handler.config, handler.logger)
                     if handler.config.get('prompt') is not None:
                         handler.change_system_prompt(handler.prompt_manager.get_quick_prompt(handler.config['prompt']))
-                    if handler.tts and handler.config.get('voice'):
-                        handler.tts.voice = handler.config['voice']
+                    if handler.tts:
+                        handler.tts.voice = role_voice(handler.config)
                     handler.runtime_config_status = 'applied'
                 finally:
                     handler.chat_lock.release()
@@ -142,6 +143,8 @@ class DeviceCommandHandler:
         devices = []
         if self.ws_server:
             for device_id, handler in self.ws_server.device_handlers.items():
+                if getattr(handler, '_closing', False) or handler.stop_event.is_set():
+                    continue
                 devices.append({"deviceId": device_id, "sessionId": handler.session_id,
                     "configState": getattr(handler, 'runtime_config_status', 'applied')})
         return web.json_response({"code": 0, "data": devices})

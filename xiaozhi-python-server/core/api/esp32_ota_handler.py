@@ -6,7 +6,7 @@ import time
 import uuid
 from urllib.parse import urlsplit
 from aiohttp import web
-from core.api.volume_handler import VolumeHandler
+from core.api.device_mcp_handler import DeviceMcpHandler
 from core.utils.service_auth import device_service_authorized
 
 
@@ -17,7 +17,7 @@ def newer(candidate, current):
             and tuple(map(int, candidate.split('.'))) > tuple(map(int, current.split('.'))))
 
 
-class Esp32OtaHandler(VolumeHandler):
+class Esp32OtaHandler(DeviceMcpHandler):
     def __init__(self, ws_server=None):
         super().__init__(ws_server)
         self.lock = asyncio.Lock()

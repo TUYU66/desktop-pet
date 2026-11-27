@@ -43,6 +43,8 @@ class WebSocketServer:
         self.config = config
         self.logger = setup_logging()
         self.device_handlers = {}  # device_id → ConnectionHandler
+        from core.conversation.workspace_mode import WorkspaceMode
+        self.workspace_mode = WorkspaceMode(self.device_handlers)
         self.service_health = ServiceHealth()
         modules = initialize_modules(
             self.logger,
@@ -67,11 +69,15 @@ class WebSocketServer:
         self.auth = AuthManager(secret_key=secret_key, expire_seconds=expire_seconds)
 
     async def start(self):
+        from core.conversation.growth import run_reminder_awards
+
         server_config = self.config["server"]
         host = server_config.get("ip", "0.0.0.0")
         port = int(server_config.get("port", 8000))
 
         health_task = asyncio.create_task(self.service_health.run(), name="java-health")
+        break_task = asyncio.create_task(self.workspace_mode.run_break_reminders(), name="study-breaks")
+        growth_task = asyncio.create_task(run_reminder_awards(), name="reminder-growth")
         try:
             async with websockets.serve(
                 self._handle_connection, host, port, process_request=self._http_response
@@ -79,7 +85,9 @@ class WebSocketServer:
                 await asyncio.Future()
         finally:
             health_task.cancel()
-            await asyncio.gather(health_task, return_exceptions=True)
+            break_task.cancel()
+            growth_task.cancel()
+            await asyncio.gather(health_task, break_task, growth_task, return_exceptions=True)
 
     async def _handle_connection(self, websocket: websockets.ServerConnection):
         headers = dict(websocket.request.headers)

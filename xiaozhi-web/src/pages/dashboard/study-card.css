@@ -1,0 +1,9 @@
+.study-time { margin: 10px 0 16px; font: 600 clamp(38px, 5vw, 78px)/1.1 Arial, sans-serif; font-variant-numeric: tabular-nums; letter-spacing: -.045em; }
+.study-controls { display: flex; flex-wrap: wrap; gap: 10px; }
+.study-controls button { display: inline-flex; gap: 8px; align-items: center; padding: 9px 16px; background: var(--surface-soft); color: var(--ink); border: 0; border-radius: 5px; cursor: pointer; }
+.study-controls button:disabled { background: #e8e8e6; color: #62625f; cursor: default; }
+.overview-focus .study-pet { width: min(100%, 295px); }
+@media (max-width: 600px) {
+  .study-time { font-size: clamp(30px, 8vw, 46px); }
+  .study-controls button { padding: 7px 9px; gap: 4px; }
+}

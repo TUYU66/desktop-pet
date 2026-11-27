@@ -17,6 +17,8 @@ TESTS = (
     'test_task_followup', 'test_standby', 'test_voice_interruption_standby',
     'test_weather_context', 'test_music_status_api', 'test_music_lyrics', 'test_web_request_terminals',
     'test_news_detail_followup', 'test_bluetooth_notice', 'test_wakeup_voice',
+    'test_growth', 'test_study', 'test_workspace_mode', 'test_schedule',
+    'test_music_conversation', 'test_netease', 'test_pet_personality',
 )
 
 

@@ -36,6 +36,8 @@ class SingleAccountRegistrationTest {
         migration.setDataSource(dataSource);
         migration.setChangeLog("classpath:db/changelog/v1.9.7_single_account.xml");
         migration.afterPropertiesSet();
+        migration.setChangeLog("classpath:db/changelog/v1.9.8_pet_setup.xml");
+        migration.afterPropertiesSet();
     }
 
     UserService service(boolean failAfterInsert) {
@@ -44,8 +46,8 @@ class SingleAccountRegistrationTest {
         doAnswer(call -> jdbc.queryForObject("SELECT COUNT(*) FROM sys_user", Long.class)).when(implementation).count();
         doAnswer(call -> {
             UserEntity user = call.getArgument(0);
-            jdbc.update("INSERT INTO sys_user(username,password,status,super_admin) VALUES (?,?,?,?)",
-                user.getUsername(), user.getPassword(), user.getStatus(), user.getSuperAdmin());
+            jdbc.update("INSERT INTO sys_user(username,password,status,super_admin,pet_setup_pending) VALUES (?,?,?,?,?)",
+                user.getUsername(), user.getPassword(), user.getStatus(), user.getSuperAdmin(), user.getPetSetupPending());
             if (failAfterInsert) throw new IllegalStateException("simulated write failure");
             return true;
         }).when(implementation).save(any(UserEntity.class));
@@ -62,6 +64,7 @@ class SingleAccountRegistrationTest {
         var state = service.registrationState();
         assertTrue(state.initialized());assertFalse(state.registrationOpen());assertFalse(state.accountConflict());
         assertEquals(1, jdbc.queryForObject("SELECT super_admin FROM sys_user", Integer.class));
+        assertEquals(Boolean.TRUE, jdbc.queryForObject("SELECT pet_setup_pending FROM sys_user", Boolean.class));
         assertTrue(new BCryptPasswordEncoder().matches("secret123", jdbc.queryForObject("SELECT password FROM sys_user", String.class)));
         assertEquals(ErrorCode.ACCOUNT_INITIALIZED.getCode(), assertThrows(BusinessException.class,
             () -> service.register("another", "secret123")).getCode());

@@ -69,6 +69,9 @@ async def handleHelloMessage(conn: "ConnectionHandler", msg_json):
         conn.last_transport_time = time.time() * 1000
         welcome["features"]["standby_connection"] = True
     await conn.websocket.send(json.dumps(welcome))
+    register = getattr(conn, "register_device", None)
+    if register is not None:
+        await register()
     # The hello must precede MCP initialization: background device handshakes
     # can now process incoming messages while waiting for the server hello.
     if initialize_mcp:

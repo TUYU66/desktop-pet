@@ -7,11 +7,10 @@ if TYPE_CHECKING:
 from ..base import ToolType, ToolDefinition, ToolExecutor
 from plugins_func.register import Action, ActionResponse
 from .mcp_handler import call_mcp_tool
-from core.device.chassis_intent import TURN_TOOL_NAMES
+from core.device.chassis_intent import CHASSIS_TOOL_NAMES, TURN_TOOL_NAMES
 from core.conversation.requests import action_progress, unconfirmed_action_result
 
-CHASSIS_TOOLS = TURN_TOOL_NAMES | {"self_chassis_stand_up", "self_chassis_rest",
-                                 "self_chassis_bluetooth_on", "self_chassis_bluetooth_off"}
+CHASSIS_TOOLS = CHASSIS_TOOL_NAMES
 
 
 class DeviceMCPExecutor(ToolExecutor):

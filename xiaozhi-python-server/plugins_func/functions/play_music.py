@@ -24,6 +24,8 @@ play_music_function_desc = {
 async def play_music(conn, song_name=None, action='play', volume=None, source=None, artist=None, song_title=None, mode=None,
         playlist_name=None, playlist_kind=None):
     try:
+        from core.conversation.workspace_mode import select_for_music_command
+        await select_for_music_command(conn, action)
         state = await player(conn).command(action, name=song_name, volume=volume, after_sentence=conn.sentence_id,
             source=source, artist=artist, title=song_title, mode=mode,
             playlist_name=playlist_name, playlist_kind=playlist_kind)
@@ -33,12 +35,12 @@ async def play_music(conn, song_name=None, action='play', volume=None, source=No
             return ActionResponse(Action.RESPONSE, text, text)
         if source and state.get('players'):
             state = dict(state, **state['players'][source])
-        from core.conversation.feedback import music_feedback
-        text = music_feedback(action, state)
+        from core.conversation.feedback import music_feedback, ServiceReceipt
+        text = music_feedback(action, state, conn=conn)
         # The player waits for speech completion, not for the conversation to end.
         from core.conversation.standby import conversation_awake
         conn.return_to_standby = not conversation_awake(conn)
-        return ActionResponse(Action.RESPONSE, text, text)
+        return ActionResponse(Action.RESPONSE, text, ServiceReceipt(text))
     except ValueError as exc:
         from core.conversation.feedback import failure_feedback
         return ActionResponse(Action.RESPONSE, str(exc), failure_feedback(str(exc)))

@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 
 import java.time.LocalDateTime;
@@ -33,18 +34,6 @@ public class ChatController {
     @Value("${xiaozhi.python-server.base-url:http://localhost:8004}")
     private String pythonBaseUrl;
     @Value("${XIAOZHI_DEVICE_SERVICE_KEY:xiaozhi-device}") private String deviceServiceKey;
-
-    /** 获取会话列表，可按 roleId 筛选 */
-    @GetMapping("/sessions")
-    public Result<List<ChatTitleEntity>> allSessions(
-            @RequestParam(required = false) String roleId) {
-        LambdaQueryWrapper<ChatTitleEntity> wrapper = new LambdaQueryWrapper<ChatTitleEntity>()
-                .orderByDesc(ChatTitleEntity::getCreateDate);
-        if (roleId != null && !roleId.isEmpty()) {
-            wrapper.eq(ChatTitleEntity::getRoleId, roleId);
-        }
-        return Result.ok(titleDao.selectList(wrapper));
-    }
 
     /** 获取某会话的消息 */
     @GetMapping("/sessions/{sessionId}/messages")
@@ -87,40 +76,6 @@ public class ChatController {
         }
         historyDao.delete(query);
         return Result.ok();
-    }
-
-    /** 新建空会话 */
-    @PostMapping("/new")
-    public Result<Map<String, String>> newSession(@RequestBody Map<String, String> body) {
-        String roleId = body.get("roleId");
-        String roleName = body.get("roleName");
-
-        // 如果该角色已有 session，直接返回已有的
-        if (roleId != null && !roleId.isEmpty()) {
-            List<ChatTitleEntity> existing = titleDao.selectList(
-                    new LambdaQueryWrapper<ChatTitleEntity>()
-                            .eq(ChatTitleEntity::getRoleId, roleId)
-                            .last("LIMIT 1"));
-            if (!existing.isEmpty()) {
-                Map<String, String> result = new HashMap<>();
-                result.put("sessionId", existing.get(0).getSessionId());
-                return Result.ok(result);
-            }
-        }
-
-        String sessionId = UUID.randomUUID().toString();
-        ChatTitleEntity t = new ChatTitleEntity();
-        t.setSessionId(sessionId);
-        t.setTitle("新对话");
-        t.setRoleId(roleId);
-        t.setRoleName(roleName == null || roleName.isBlank() ? "桌面宠物" : roleName);
-        t.setCreateDate(LocalDateTime.now(ZoneId.of("Asia/Shanghai")));
-        t.setUpdateDate(LocalDateTime.now(ZoneId.of("Asia/Shanghai")));
-        titleDao.insert(t);
-
-        Map<String, String> result = new HashMap<>();
-        result.put("sessionId", sessionId);
-        return Result.ok(result);
     }
 
     /** 按角色获取/创建唯一会话 */
@@ -250,10 +205,15 @@ public class ChatController {
                 // deviceId 可能是 MAC 地址，不是数字，忽略
             }
         }
-        msg.setCreateDate(LocalDateTime.now(ZoneId.of("Asia/Shanghai")));
+        ZoneId zone = ZoneId.of("Asia/Shanghai");
+        msg.setCreateDate(LocalDateTime.now(zone));
+        if (body.get("reportTime") instanceof Number value && value.longValue() > 0) {
+            LocalDateTime reportTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(value.longValue()), zone);
+            if (reportTime.getYear() <= 9999) msg.setReportTime(reportTime);
+        }
         historyDao.insert(msg);
 
-        return Result.ok();
+        return Result.ok(String.valueOf(msg.getId()));
     }
 
     /** 自动生成/更新会话标题（Python Server 调用） */

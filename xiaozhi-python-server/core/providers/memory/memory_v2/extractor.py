@@ -1,9 +1,11 @@
 """第一阶段只判断是否值得长期处理，并生成宽松检索线索。"""
 
 from .models import JsonModel, ProtocolError, RetrievalIntent, UserTurn, text
+from .policy import RETENTION_POLICY
 
 
-PROMPT = """
+PROMPT = (
+    """
 你是长期记忆检索意图提取器。
 
 你的唯一任务是分析 latestUser：
@@ -202,6 +204,8 @@ time
 
 {"items":[]}
 """
+    + RETENTION_POLICY
+)
 
 
 async def extract(model: JsonModel, turn: UserTurn) -> tuple[RetrievalIntent, ...]:

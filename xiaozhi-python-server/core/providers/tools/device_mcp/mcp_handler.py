@@ -4,8 +4,7 @@ import json
 import asyncio
 import re
 from concurrent.futures import Future
-from core.utils.util import get_vision_url, sanitize_tool_name
-from core.utils.auth import AuthToken
+from core.utils.util import sanitize_tool_name
 from config.logger import setup_logging
 from typing import TYPE_CHECKING
 
@@ -239,17 +238,6 @@ async def handle_mcp_message(
 async def send_mcp_initialize_message(conn: "ConnectionHandler"):
     """发送MCP初始化消息"""
 
-    vision_url = get_vision_url(conn.config)
-
-    # 密钥生成token
-    auth = AuthToken(conn.config["server"]["auth_key"])
-    token = auth.generate_token(conn.headers.get("device-id"))
-
-    vision = {
-        "url": vision_url,
-        "token": token,
-    }
-
     payload = {
         "jsonrpc": "2.0",
         "id": 1,  # mcpInitializeID
@@ -259,7 +247,6 @@ async def send_mcp_initialize_message(conn: "ConnectionHandler"):
             "capabilities": {
                 "roots": {"listChanged": True},
                 "sampling": {},
-                "vision": vision,
             },
             "clientInfo": {
                 "name": "XiaozhiClient",

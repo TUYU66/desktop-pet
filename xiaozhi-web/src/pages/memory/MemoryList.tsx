@@ -260,11 +260,11 @@ export default function MemoryList() {
       onOk={() => void save()} okButtonProps={{ disabled: !writable }} onCancel={() => !saving && setModalOpen(false)} destroyOnHidden>
       <Form form={form} layout="vertical" preserve={false} disabled={!writable}>
         <Form.Item name="key" label="记忆主题" extra="一条记忆记录一件事。" rules={[{ required: true, whitespace: true, message: '请输入记忆主题' }, { max: 120 }]}>
-          <Input maxLength={120} placeholder="例如：用户的猫数量" />
+          <Input maxLength={120} />
         </Form.Item>
         <Form.Item name="category" label="分类" rules={[{ required: true }]}><Select options={CATEGORIES.map(({ value, label }) => ({ value, label }))} /></Form.Item>
         <Form.Item name="content" label="记忆内容" rules={[{ required: true, whitespace: true, message: '请输入记忆内容' }, { max: 2000, message: '最多 2000 字' }]}>
-          <Input.TextArea rows={5} maxLength={2000} showCount placeholder="例如：用户喜欢冷蓝色界面。" />
+          <Input.TextArea rows={5} maxLength={2000} showCount />
         </Form.Item>
       </Form>
     </Modal>

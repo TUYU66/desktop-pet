@@ -57,7 +57,7 @@ public class NeteaseMusicController {
             case "qr" -> Set.of("token");
             case "playlists" -> Set.of("offset");
             case "songs" -> Set.of("playlistId", "offset", "query");
-            case "search" -> Set.of("artist", "title", "offset");
+            case "search" -> Set.of("query", "artist", "title", "offset");
             case "lyrics" -> Set.of("trackId");
             default -> Set.<String>of();
         };

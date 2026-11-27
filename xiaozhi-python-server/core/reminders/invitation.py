@@ -5,6 +5,34 @@ import re
 import time
 
 
+DECLINES = ('不要', '不用', '不用了', '不需要', '算了', '取消', '不用提醒', '不用设提醒',
+            '不用设置提醒', '不需要提醒', '不用安排提醒', '不用设日程提醒', '先不用了',
+            '不用给我设提醒', '不用设闹钟', '先不用', '不用了谢谢', '不用啦')
+
+
+def active_invitation(conn, now):
+    pending = getattr(conn, 'schedule_invitation', None)
+    if (pending and pending['expires'] >= now and pending['session'] == getattr(conn, 'session_id', None)
+            and pending.get('device') == getattr(conn, 'headers', {}).get('device-id', '')):
+        return pending
+    if pending:
+        conn.schedule_invitation = None
+    return None
+
+
+def decline_with_followup(conn, text):
+    """Consume only the leading refusal of an active reminder invitation."""
+    now = time.monotonic()
+    if not active_invitation(conn, now):
+        return None
+    parts = re.split(r'(?:[，,。！？!?；;]|\s)+', text.strip(), maxsplit=1)
+    if len(parts) != 2 or parts[0].strip() not in DECLINES or not parts[1].strip():
+        return None
+    conn.schedule_invitation = None
+    conn.schedule_offer_cooldown = now + 600
+    return parts[1].strip()
+
+
 def candidate(text):
     # Cheap recall gate only. The model verifies future intent, not just keywords.
     return bool(re.search(r'我|咱们|我们',text) and re.search(r'今天|明天|后天|今晚|明早|周[一二三四五六日天末]|星期|下周|下个月|\d+月|打算|计划|准备|待会|等会',text))
@@ -20,14 +48,12 @@ async def classify(conn, prompt, data):
 async def handle(conn,text):
     """Return (answer, rewritten_text); None answer continues normal routing."""
     now=time.monotonic()
-    pending=getattr(conn,'schedule_invitation',None)
-    if pending and (pending['expires']<now or pending['session']!=getattr(conn,'session_id',None) or pending.get('device')!=conn.headers.get('device-id','')):
-        conn.schedule_invitation=None; pending=None
+    pending=active_invitation(conn, now)
     if pending:
         short=text.strip(' 。！!，,？?')
         if short in ('要','要的','好','好的','好啊','可以','行','需要','嗯','嗯嗯','安排吧','提醒我吧'):
             decision='accept'
-        elif short in ('不要','不用','不用了','不需要','算了','取消'):
+        elif short in DECLINES:
             decision='decline'
         else:
             result=await classify(conn,

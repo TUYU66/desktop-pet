@@ -122,7 +122,7 @@ class ChassisMusicResumeTests(unittest.IsolatedAsyncioTestCase):
         await self.finish_initial_reply()
         self.assertIsNone(self.music.task)
         text = list(self.conn.tts.tts_text_queue.queue)[1].content_detail
-        self.assertIn('歌曲已变化', text)
+        self.assertIn('歌曲已经换了', text)
 
     async def test_resume_without_a_previous_song_does_not_start_random_music(self):
         self.conn.pending_chassis_action['music_target'] = None
@@ -137,7 +137,7 @@ class ChassisMusicResumeTests(unittest.IsolatedAsyncioTestCase):
             reads.append(1)
             if len(reads) == 3: self.conn.client_abort = True
             return json.dumps(dict(connected=True, statusValid=True, balanceStopped=False, lowBattery=False))
-        with patch('core.api.volume_handler.VolumeHandler._call', side_effect=status), \
+        with patch('core.api.device_mcp_handler.DeviceMcpHandler._call', side_effect=status), \
                 patch('core.handle.sendAudioHandle.asyncio.sleep', new_callable=AsyncMock):
             self.assertFalse(await _confirm_chassis_for_music(self.conn, pending))
 
@@ -147,9 +147,11 @@ class ChassisMusicResumeTests(unittest.IsolatedAsyncioTestCase):
         async def stuck(*args):
             try: await asyncio.Event().wait()
             finally: cancelled.append(True)
-        with patch('core.api.volume_handler.VolumeHandler._call', side_effect=stuck), \
+        async def short_wait(operation, timeout):
+            return await real_wait_for(operation, timeout=.01)
+        with patch('core.api.device_mcp_handler.DeviceMcpHandler._call', side_effect=stuck), \
                 patch('core.handle.sendAudioHandle.asyncio.sleep', new_callable=AsyncMock), \
-                patch('core.handle.sendAudioHandle.asyncio.wait_for', side_effect=lambda operation, timeout: real_wait_for(operation, timeout=.01)) as deadline:
+                patch('core.handle.sendAudioHandle.asyncio.wait_for', side_effect=short_wait) as deadline:
             with self.assertRaises(asyncio.TimeoutError):
                 await _confirm_chassis_for_music(self.conn, self.conn.pending_chassis_action)
         self.assertEqual(deadline.call_count, 1)
@@ -162,9 +164,11 @@ class ChassisMusicResumeTests(unittest.IsolatedAsyncioTestCase):
         async def stuck(*args):
             try: await asyncio.Event().wait()
             finally: cancelled.append(True)
+        async def short_action_wait(operation, timeout):
+            return await real_wait_for(operation, .01 if timeout == 35 else timeout)
         self.conn.func_handler.tool_manager.execute_tool.side_effect = stuck
         with patch('core.handle.sendAudioHandle.asyncio.wait_for',
-                   side_effect=lambda operation, timeout: real_wait_for(operation, .01 if timeout == 35 else timeout)):
+                   side_effect=short_action_wait):
             await self.finish_initial_reply()
         self.assertEqual(cancelled, [True])
         self.assertTrue(self.record.action_unconfirmed)

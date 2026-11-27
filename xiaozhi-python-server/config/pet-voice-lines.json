@@ -1,0 +1,162 @@
+{
+  "switch.standard": {
+    "lively": "标准模式开好啦，有事喊我呀。",
+    "calm": "已切换到标准模式，有事就叫我吧。",
+    "witty": "切到标准模式了。有事就说，我听着呢。"
+  },
+  "switch.chat": {
+    "lively": "闲聊模式开啦，来聊会儿吧！",
+    "calm": "已切换到闲聊模式。你想聊什么？",
+    "witty": "闲聊模式开好了。行，今天的话题你挑。"
+  },
+  "switch.study": {
+    "lively": "专注模式准备好啦。你说「开始专注」，我就计时。",
+    "calm": "已切换到专注模式。准备好后，说「开始专注」。",
+    "witty": "专注模式开好了。计时器已经就位，等你说「开始专注」。"
+  },
+  "switch.music": {
+    "lively": "音乐模式开好啦！来，咱们一起听歌。",
+    "calm": "已切换到音乐模式。想听哪首，告诉我。",
+    "witty": "音乐模式开好了。行，第一首你来挑。"
+  },
+  "switch.already": {
+    "lively": "已经在{mode}啦。",
+    "calm": "现在就是{mode}。",
+    "witty": "正在{mode}呢。你接着说。"
+  },
+  "wake.general": {
+    "lively": "我在呢，你说呀。",
+    "calm": "我在。你说，我听着。",
+    "witty": "听着呢。有什么事就说吧。"
+  },
+  "wake.study": {
+    "lively": "我在呀。要计时、设提醒，还是放点轻音乐？",
+    "calm": "我在。要计时、设提醒，还是放轻音乐？",
+    "witty": "听着呢。计时、设提醒，还是来点轻音乐？"
+  },
+  "wake.music_idle": {
+    "lively": "我在呀！想找首歌，还是放个歌单？",
+    "calm": "我在。想找歌，还是放歌单？",
+    "witty": "听着呢。想找一首，还是让歌单先上场？"
+  },
+  "wake.music_playing": {
+    "lively": "来啦！想先暂停、接着放，还是换一首？",
+    "calm": "要暂停、继续播放，还是换歌？",
+    "witty": "歌先等着。要暂停、接着放，还是换一首？"
+  },
+  "standby.requested": {
+    "lively": "好呀，我先歇会儿，有事喊我哦。",
+    "calm": "好，我先待命。需要我时叫我。",
+    "witty": "行，我先安静会儿。有事记得叫我。"
+  },
+  "standby.idle": {
+    "lively": "我先安静待一会儿，有事喊我呀。",
+    "calm": "我先待命。需要我时叫我。",
+    "witty": "我先歇着了。要找我就喊一声。"
+  },
+  "study.start": {
+    "lively": "开始计时啦，咱们慢慢来。",
+    "calm": "开始计时了。",
+    "witty": "计时开始。时间我看着，你忙你的。"
+  },
+  "study.pause": {
+    "lively": "计时先暂停啦，你准备好再继续。",
+    "calm": "计时已暂停。",
+    "witty": "计时停在这儿了，等你回来。"
+  },
+  "study.resume": {
+    "lively": "好呀，接着计时啦。",
+    "calm": "接着计时了。",
+    "witty": "行，计时接着走。"
+  },
+  "study.restart": {
+    "lively": "新一段专注开始计时啦。",
+    "calm": "新一段专注已开始计时。",
+    "witty": "好，新一轮开始。时间还是我看着。"
+  },
+  "study.finish": {
+    "lively": "这段专注结束啦，辛苦你啦！",
+    "calm": "这次专注结束了。辛苦了。",
+    "witty": "这段专注收工。好啦，可以歇口气了。"
+  },
+  "study.exit_running": {
+    "lively": "切过去会暂停计时哦。确定要切到{mode}吗？",
+    "calm": "切换后会暂停计时。确定切到{mode}吗？",
+    "witty": "切过去，计时就先停。要切到{mode}吗？"
+  },
+  "study.exit_paused": {
+    "lively": "计时已经暂停啦。确定要切到{mode}吗？",
+    "calm": "专注计时已暂停。确定切到{mode}吗？",
+    "witty": "计时已经停好了。要切到{mode}吗？"
+  },
+  "study.exit_cancel": {
+    "lively": "好呀，咱们留在专注模式。",
+    "calm": "好，留在专注模式。",
+    "witty": "行，咱们还在专注模式。"
+  },
+  "study.return": {
+    "lively": "回来啦！计时还暂停着。准备好就说「继续专注」。",
+    "calm": "已回到专注模式。计时仍暂停，说「继续专注」即可恢复。",
+    "witty": "回来了？计时还在原地等你。说「继续专注」就接着走。"
+  },
+  "study.scope": {
+    "lively": "咱们先专注一下。想聊的话，说「切换到标准模式」就好。",
+    "calm": "现在是专注模式。想聊天，可以切到标准模式。",
+    "witty": "话题先放一放。想接着聊，就说「切换到标准模式」。"
+  },
+  "study.playlist_missing": {
+    "lively": "先在专注面板绑个纯音乐歌单吧，选好就能放啦。",
+    "calm": "请先在专注面板绑定纯音乐歌单。",
+    "witty": "歌单的位置还空着呢。先到专注面板绑一张吧。"
+  },
+  "study.song_missing": {
+    "lively": "当前歌单里没这首歌。{notice}要切到音乐模式听吗？",
+    "calm": "当前歌单里没有这首歌。{notice}要切到音乐模式播放吗？",
+    "witty": "这首歌没在歌单里。{notice}要去音乐模式找它吗？"
+  },
+  "music.play": {
+    "lively": "好呀，接下来听{track}。",
+    "calm": "接下来播放{track}。",
+    "witty": "行，就放{track}。"
+  },
+  "music.pause": {
+    "lively": "音乐先暂停啦。",
+    "calm": "音乐已暂停。",
+    "witty": "好，让歌歇一会儿。"
+  },
+  "music.resume": {
+    "lively": "好呀，接着听{track}。",
+    "calm": "继续播放{track}。",
+    "witty": "好，接着听{track}。"
+  },
+  "music.previous": {
+    "lively": "好呀，上一首放{track}。",
+    "calm": "已切到上一首，{track}。",
+    "witty": "行，往前翻一首，{track}。"
+  },
+  "music.next": {
+    "lively": "好呀，下一首放{track}。",
+    "calm": "已切到下一首，{track}。",
+    "witty": "行，换下一首，{track}。"
+  },
+  "music.mode": {
+    "lively": "好啦，改成{order}。",
+    "calm": "已改为{order}。",
+    "witty": "行，改成{order}。"
+  },
+  "music.volume": {
+    "lively": "音量调到{volume}啦。",
+    "calm": "音量已调到{volume}。",
+    "witty": "好，音量调到{volume}了。"
+  },
+  "reminder.created": {
+    "lively": "记好啦，{when}提醒你{title}。",
+    "calm": "已设好。{when}提醒你{title}。",
+    "witty": "行，这事我记着。{when}提醒你{title}。"
+  },
+  "reminder.confirmed": {
+    "lively": "收到啦，这次提醒确认好了。",
+    "calm": "已确认这次提醒。",
+    "witty": "听见了，这次提醒确认好了。"
+  }
+}

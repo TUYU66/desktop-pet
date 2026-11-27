@@ -7,7 +7,6 @@ import com.xiaozhi.modules.device.entity.DeviceEntity;
 import com.xiaozhi.modules.device.service.DeviceService;
 import org.springframework.stereotype.Service;
 
-import java.time.LocalDateTime;
 import java.util.List;
 
 @Service
@@ -27,22 +26,5 @@ public class DeviceServiceImpl extends ServiceImpl<DeviceDao, DeviceEntity> impl
         return devices.isEmpty() ? null : devices.get(0);
     }
 
-    @Override
-    public void updateStatus(Long deviceId, String status) {
-        DeviceEntity device = new DeviceEntity();
-        device.setId(deviceId);
-        device.setStatus(status);
-        if ("online".equals(status)) {
-            device.setLastOnlineTime(LocalDateTime.now());
-        }
-        this.updateById(device);
-    }
 
-    @Override
-    public void updateBattery(Long deviceId, Integer battery) {
-        DeviceEntity device = new DeviceEntity();
-        device.setId(deviceId);
-        device.setBattery(battery);
-        this.updateById(device);
-    }
 }

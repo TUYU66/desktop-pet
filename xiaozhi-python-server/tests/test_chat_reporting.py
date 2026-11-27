@@ -41,6 +41,20 @@ class ChatReportingTests(unittest.TestCase):
         for call in (get.call_args, post.call_args):
             self.assertEqual('test-private', call.kwargs['headers']['Service-Key'])
 
+    def test_success_links_to_original_row_and_only_suppresses_its_speech(self):
+        from core.reporting.chat_reports import service_feedback
+        conn = self.context()
+        enqueue_asr_report(conn, '下一首', [])
+        service_feedback(conn, 'service-sentence', '下一首')
+        enqueue_tts_report(conn, '好。', [], 'service-sentence')
+        enqueue_tts_report(conn, '普通回复', [], 'other')
+        with patch('core.reporting.chat_reports.get_report_session_id', return_value='session'), \
+                patch('httpx.post', return_value=Mock(status_code=200, json=lambda: {'data': '42'})) as post:
+            while not conn.report_queue.empty():
+                process_report(conn, *conn.report_queue.get())
+        self.assertEqual([(call.kwargs['json']['chatType'], call.kwargs['json']['content']) for call in post.call_args_list],
+                         [('1','下一首'), ('4','42'), ('2','普通回复')])
+
     def test_unavailable_java_falls_back_to_existing_session(self):
         conn = self.context()
         with patch('httpx.get', side_effect=TimeoutError):

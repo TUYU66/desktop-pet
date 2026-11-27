@@ -15,7 +15,7 @@ from typing import Callable, Any
 from abc import ABC, abstractmethod
 from config.logger import setup_logging
 from core.utils import opus_encoder_utils
-from core.utils.tts import MarkdownCleaner, convert_percentage_to_range
+from core.utils.tts import MarkdownCleaner
 from core.utils.output_counter import add_device_output
 from core.reporting.chat_reports import enqueue_tts_report
 from core.handle.sendAudioHandle import sendAudioMessage
@@ -42,7 +42,6 @@ class TTSProviderBase(ABC):
         self.tts_text_queue = queue.Queue()
         self.tts_audio_queue = queue.Queue()
         self.tts_audio_first_sentence = True
-        self.before_stop_play_files = []
         self.report_on_last = False
         # sentence_id 到文本的映射，用于流式TTS获取正确的字幕文本
         self._sentence_text_map = {}
@@ -59,26 +58,8 @@ class TTSProviderBase(ABC):
             sorted_keys = sorted(self.correct_words.keys(), key=len, reverse=True)
             pattern_str = "|".join(re.escape(k) for k in sorted_keys)
             self._correct_words_pattern = re.compile(pattern_str)
-            # 构建反向替换正则，用于将TTS服务返回的替换后文本还原为原始文本（字幕显示）
-            reverse_map = {v: k for k, v in self.correct_words.items()}
-            sorted_reverse_keys = sorted(reverse_map.keys(), key=len, reverse=True)
-            reverse_pattern_str = "|".join(re.escape(k) for k in sorted_reverse_keys)
-            self._reverse_words_pattern = re.compile(reverse_pattern_str)
-            self._reverse_words_map = reverse_map
-            # 流式滑动窗口：按首字分组的替换词字典，用于快速查找
-            self._words_by_first_char = {}
-            for key in sorted_keys:  # 使用已按长度降序排列的keys，确保长词优先匹配
-                first_char = key[0] if key else ""
-                if first_char not in self._words_by_first_char:
-                    self._words_by_first_char[first_char] = []
-                self._words_by_first_char[first_char].append(key)
         else:
             self._correct_words_pattern = None
-            self._reverse_words_pattern = None
-            self._reverse_words_map = None
-
-        # 流式滑动窗口：待匹配的缓存文本
-        self._pending_prefix = ""
         self.tts_text_buff = []
         self.punctuations = (
             "。",
@@ -121,9 +102,6 @@ class TTSProviderBase(ABC):
     def handle_opus(self, opus_data: bytes):
         logger.bind(tag=TAG).debug(f"推送数据到队列里面帧数～～ {len(opus_data)}")
         self.tts_audio_queue.put((SentenceType.MIDDLE, opus_data, None, getattr(self, 'current_sentence_id', None)))
-
-    def handle_audio_file(self, file_audio: bytes, text):
-        self.before_stop_play_files.append((file_audio, text))
 
     @staticmethod
     def _run_async_with_timeout(coro_factory, timeout=30):
@@ -412,13 +390,6 @@ class TTSProviderBase(ABC):
         if sentence_id in self._sentence_text_map:
             del self._sentence_text_map[sentence_id]
 
-    def _restore_original_text(self, text):
-        if not self._reverse_words_pattern or not text:
-            return text
-        return self._reverse_words_pattern.sub(
-            lambda m: self._reverse_words_map[m.group(0)], text
-        )
-
     # 这里默认是非流式的处理方式
     # 流式处理方式请在子类中重写
     def tts_text_priority_thread(self):
@@ -474,6 +445,7 @@ class TTSProviderBase(ABC):
     def _audio_play_priority_thread(self):
         # 需要上报的文本和音频列表
         enqueue_text = None
+        enqueue_sentence = None
         enqueue_audio = []
         while not self.conn.stop_event.is_set():
             text = None
@@ -505,16 +477,18 @@ class TTSProviderBase(ABC):
                         # FIRST时只记录文本，音频持续累积，仅在LAST时统一上报
                         if text:
                             enqueue_text = text
+                            enqueue_sentence = sentence_id or self.conn.sentence_id
                         if sentence_type == SentenceType.LAST:
-                            enqueue_tts_report(self.conn, enqueue_text, enqueue_audio)
+                            enqueue_tts_report(self.conn, enqueue_text, enqueue_audio, enqueue_sentence)
                             enqueue_audio = []
                             enqueue_text = None
                     else:
                         # 非累积模式：每个句子分别上报
                         if enqueue_text is not None:
-                            enqueue_tts_report(self.conn, enqueue_text, enqueue_audio)
+                            enqueue_tts_report(self.conn, enqueue_text, enqueue_audio, enqueue_sentence)
                         enqueue_audio = []
                         enqueue_text = text
+                        enqueue_sentence = sentence_id or self.conn.sentence_id
 
                 # 收集上报音频数据
                 if legacy_report and isinstance(audio_datas, bytes):
@@ -645,12 +619,6 @@ class TTSProviderBase(ABC):
         ):
             os.remove(tts_file)
 
-    def _process_before_stop_play_files(self):
-        for audio_datas, text in self.before_stop_play_files:
-            self.tts_audio_queue.put((SentenceType.MIDDLE, audio_datas, text, getattr(self, 'current_sentence_id', None)))
-        self.before_stop_play_files.clear()
-        self.tts_audio_queue.put((SentenceType.LAST, [], None, getattr(self, 'current_sentence_id', None)))
-
     def _process_remaining_text_stream(
         self, opus_handler: Callable[[bytes], None] = None
     ):
@@ -668,71 +636,3 @@ class TTSProviderBase(ABC):
                 self.processed_chars += len(remaining_text)
                 return True
         return False
-
-    def _apply_percentage_params(self, config):
-        """根据子类定义的 TTS_PARAM_CONFIG 批量应用百分比参数"""
-        for config_key, attr_name, min_val, max_val, base_val, transform in self.TTS_PARAM_CONFIG:
-            if config_key in config:
-                val = convert_percentage_to_range(config[config_key], min_val, max_val, base_val)
-                setattr(self, attr_name, transform(val) if transform else val)
-
-    def _match_stream_text(self, text):
-        """流式文本滑动窗口匹配，用于处理跨分片的替换词
-
-        Args:
-            text: 输入的文本片段
-
-        Returns:
-            tuple: (确定的文本列表, 剩余待匹配的前缀)
-        """
-        if not self.correct_words or not text:
-            return [text] if text else [], ""
-
-        result = []
-        pending = self._pending_prefix
-        i = 0
-
-        while i < len(text):
-            char = text[i]
-
-            # 尝试：pending + 当前字符 是否能匹配替换词
-            test_text = pending + char
-
-            matched = False
-            # 遍历可能匹配的替换词
-            candidates = self._words_by_first_char.get(pending[0], []) if pending else self._words_by_first_char.get(char, [])
-            for key in candidates:
-                if test_text == key:
-                    # 完整匹配，替换后发送
-                    result.append(self.correct_words[key])
-                    pending = ""
-                    matched = True
-                    break
-                elif key.startswith(test_text):
-                    # 是替换词的前缀，继续等待
-                    pending = test_text
-                    matched = True
-                    break
-
-            if matched:
-                i += 1
-                continue
-
-            # 没有匹配到更长的词，pending 的内容确定可以发送
-            if pending:
-                result.append(pending)
-                pending = ""
-
-            # 检查当前字符是否是某个替换词的开头
-            if char in self._words_by_first_char:
-                pending = char
-            else:
-                result.append(char)
-
-            i += 1
-
-        return result, pending
-
-    def reset_stream_state(self):
-        """重置流式处理状态，用于会话开始时清理残留状态"""
-        self._pending_prefix = ""

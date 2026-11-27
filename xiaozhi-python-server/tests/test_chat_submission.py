@@ -2,9 +2,11 @@
 import ast
 import asyncio
 import json
+import queue
 import unittest
 import threading
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -71,6 +73,153 @@ class ChatSubmissionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("last", queued[-1].sentence_type)
             self.assertIn("用户养了两只猫", queued[1].content_detail)
 
+    async def test_standard_and_chat_search_before_generating_movie_reply(self):
+        import queue
+        order = []
+        async def lookup(config, words, request_id):
+            order.append('search')
+            self.assertEqual('复联五 康 原定故事 官方', words)
+            return {'searchStatus': 'ok', 'items': [{'title': '模拟官方资料'}]}
+        def reply(session, messages, functions):
+            order.append('reply')
+            self.assertIn('模拟官方资料', str(messages))
+            self.assertTrue({'web_search', 'get_news_from_newsnow'}.isdisjoint(
+                t['function']['name'] for t in functions
+            ))
+            return iter([('完整剧情尚未公开。', None)])
+        for mode in ('standard', 'chat'):
+            with self.subTest(mode=mode):
+                order.clear()
+                conn = SimpleNamespace(client_abort=False, session_id='s', dialogue=Dialogue(), config={}, logger=Mock(),
+                    server=SimpleNamespace(workspace_mode=SimpleNamespace(state={'mode':mode, 'revision':3}, topic=None)),
+                    intent_type='function_call', memory=None, loop=asyncio.get_running_loop(),
+                    llm=SimpleNamespace(response_with_functions=reply,
+                                        response_no_stream=Mock(return_value='复联五 康 原定故事 官方')),
+                    func_handler=SimpleNamespace(get_functions=lambda: [{'function':{'name':name}}
+                                                 for name in ('web_search', 'get_news_from_newsnow', 'get_weather')]),
+                    tts=SimpleNamespace(tts_text_queue=queue.Queue(), store_tts_text=Mock()), _schedule_memory_save=Mock())
+                conn.dialogue.put(Message(role='system', content='自然聊天'))
+                with patch('core.web_search.service.search_evidence', side_effect=lookup), \
+                        patch('core.utils.textUtils.get_emotion', new_callable=AsyncMock):
+                    result = await asyncio.to_thread(engine_module.ConversationEngine._chat, conn, '你知道复联五原来的故事路线吗')
+                self.assertTrue(result, str(conn.logger.bind.return_value.error.call_args))
+                self.assertEqual(['search', 'reply'], order)
+                self.assertEqual('完整剧情尚未公开。', conn.dialogue.dialogue[-1].content)
+
+    async def test_reminder_decline_routes_the_followup_and_reply_can_search_once(self):
+        import time
+        from core.providers.tts.dto.dto import SentenceType
+        from plugins_func.functions.web_search import DESCRIPTION, web_search
+
+        question = '你可以给我说说最近玩家在gta6发现了什么彩蛋吗'
+        direct = '最近玩家在gta6发现了什么彩蛋'
+        offline = '别联网，按你知道的说说gta6彩蛋'
+        lore = '你告诉我影之刃零的剧情'
+        gta_keywords = 'GTA6 最近 玩家发现 彩蛋 来源'
+
+        for mode in ('standard', 'chat'):
+            for prefix, new_request, classification, expected in (
+                ('', direct, gta_keywords, 'before_reply'),
+                ('不用，', question, gta_keywords, 'before_reply'),
+                ('不用，', lore, '影之刃零 剧情 官方设定', 'before_reply'),
+                ('不用，', question, '无需检索', 'reply_fallback'),
+                ('不用设提醒，', '帮我查一下GTA6彩蛋', '无需检索', 'reply_fallback'),
+                ('不用，', offline, None, None),
+            ):
+                with self.subTest(mode=mode, prefix=prefix, expected=expected):
+                    order = []
+                    original = prefix + new_request
+                    words = classification if expected == 'before_reply' else gta_keywords
+                    def tool_call(index, name, arguments):
+                        return SimpleNamespace(index=index, id=f'tool-{index}', function=SimpleNamespace(
+                            name=name, arguments=json.dumps(arguments, ensure_ascii=False)))
+
+                    def decide(system, payload):
+                        self.assertEqual(new_request, json.loads(payload)['当前输入'])
+                        return classification
+
+                    def reply(session, messages, functions=None):
+                        names = [tool['function']['name'] for tool in functions or []]
+                        self.assertNotIn('get_news_from_newsnow', names)
+                        if expected == 'reply_fallback' and not order:
+                            self.assertIn('web_search', names)
+                            order.append('draft')
+                            chunks = [('我也不知道，先帮你查。', None)]
+                            calls = []
+                            if mode == 'standard':
+                                chunks.append((None, [tool_call(0, 'direct_answer', {'response': '没有确切消息。'})]))
+                            for index in range(int(mode == 'standard'), 2):
+                                calls.append(tool_call(index, 'web_search', {'query': words}))
+                            return iter([*chunks, (None, calls)])
+                        self.assertNotIn('web_search', names)
+                        if expected:
+                            self.assertIn('模拟出处', str(messages))
+                        order.append('reply')
+                        output = '公开资料里有一条玩家说法。'
+                        return iter([(output, None)] if functions else [output])
+
+                    async def lookup(config, query, request_id):
+                        order.append('search')
+                        self.assertEqual(words, query)
+                        return {'searchStatus': 'ok', 'items': [{'title': '模拟出处'}]}
+
+                    async def run_tool(conn, tool):
+                        self.assertEqual('web_search', tool['name'])
+                        return await web_search(conn, **json.loads(tool['arguments']))
+
+                    conn = SimpleNamespace(client_abort=False, session_id='s', headers={'device-id': 'device'},
+                        dialogue=Dialogue(), config={}, logger=Mock(), intent_type='function_call', report_enabled=False,
+                        memory=None, loop=asyncio.get_running_loop(),
+                        server=SimpleNamespace(workspace_mode=SimpleNamespace(state={'mode': mode, 'revision': 1}, topic=None)),
+                        llm=SimpleNamespace(response_with_functions=reply, response=reply,
+                                            response_json=Mock(return_value={'decision': 'decline'}),
+                                            response_no_stream=Mock(side_effect=decide)),
+                        func_handler=SimpleNamespace(get_functions=lambda: [DESCRIPTION],
+                                                    handle_llm_function_call=AsyncMock(side_effect=run_tool)),
+                        tts=SimpleNamespace(tts_text_queue=queue.Queue(), store_tts_text=Mock()), _schedule_memory_save=Mock())
+                    conn.chat = lambda query, depth: engine_module.ConversationEngine._chat(conn, query, depth)
+                    if prefix:
+                        conn.schedule_invitation = {'expires': time.monotonic() + 60,
+                                                    'session': 's', 'device': 'device'}
+                    with patch('core.web_search.service.search_evidence', side_effect=lookup) as provider, \
+                            patch('core.utils.textUtils.get_emotion', new_callable=AsyncMock):
+                        result = await asyncio.to_thread(engine_module.ConversationEngine._chat, conn, original)
+
+                    self.assertTrue(result, str(conn.logger.bind.return_value.error.call_args))
+                    expected_order = ['draft', 'search', 'reply'] if expected == 'reply_fallback' else (
+                        ['search', 'reply'] if expected else ['reply'])
+                    self.assertEqual(expected_order, order)
+                    self.assertEqual(int(bool(expected)), provider.await_count)
+                    self.assertEqual(int(bool(expected)), conn.llm.response_no_stream.call_count)
+                    conn.llm.response_json.assert_not_called()
+                    self.assertIsNone(getattr(conn, 'schedule_invitation', None))
+                    self.assertEqual([original], [m.content for m in conn.dialogue.dialogue if m.role == 'user'])
+                    spoken = [m.content_detail for m in conn.tts.tts_text_queue.queue if m.sentence_type == SentenceType.MIDDLE]
+                    self.assertEqual(['公开资料里有一条玩家说法。'], spoken)
+
+    async def test_quoted_chassis_command_cannot_reach_device_through_model(self):
+        left_turn = 'self_chassis_turn_left'
+        tool_call = SimpleNamespace(index=0, id='wrong-turn',
+            function=SimpleNamespace(name=left_turn, arguments='{}'))
+
+        def reply(session, messages, functions):
+            self.assertNotIn(left_turn, [tool['function']['name'] for tool in functions])
+            return iter([(None, [tool_call])])  # Even a fabricated call must be refused.
+
+        device_call = AsyncMock()
+        conn = SimpleNamespace(client_abort=False, session_id='s', dialogue=Dialogue(), config={}, logger=Mock(),
+            intent_type='function_call', memory=None, loop=asyncio.get_running_loop(),
+            llm=SimpleNamespace(response_with_functions=reply),
+            func_handler=SimpleNamespace(get_functions=lambda: [{'function': {'name': left_turn}}],
+                                        handle_llm_function_call=device_call),
+            tts=SimpleNamespace(tts_text_queue=queue.Queue(), store_tts_text=Mock(), tts_one_sentence=Mock()),
+            _schedule_memory_save=Mock())
+        conn.dialogue.put(Message(role='system', content='自然聊天'))
+        result = await asyncio.to_thread(engine_module.ConversationEngine._chat, conn, '他说「向左转」，我是在转述。')
+        self.assertTrue(result, str(conn.logger.bind.return_value.error.call_args))
+        device_call.assert_not_awaited()
+        self.assertIn('我没有动', conn.dialogue.dialogue[-1].content)
+
     def request(self, body):
         return SimpleNamespace(remote='127.0.0.1',headers={'Service-Key':'xiaozhi-device'},json=AsyncMock(return_value=body))
 
@@ -99,6 +248,72 @@ class ChatSubmissionTests(unittest.IsolatedAsyncioTestCase):
         for body in ([], {"text": None}, {"text": "hi", "sessionId": 42}, {"text": " "}):
             response = await self.api.handle_send(SimpleNamespace(remote='127.0.0.1', headers={'Service-Key':'xiaozhi-device'}, json=AsyncMock(return_value=body)))
             self.assertEqual(response.status, 400)
+
+    async def test_web_study_commands_speak_and_wait_for_the_bound_reply(self):
+        from core.conversation.requests import response_progress
+        from core.conversation.workspace_mode import WorkspaceMode
+        from core.providers.tts.dto.dto import SentenceType
+
+        conn = self.connection()
+        conn.server = self.api.ws_server
+        conn.server.device_handlers['device'] = conn
+        conn.tts = SimpleNamespace(tts_text_queue=queue.Queue())
+        conn.features = {'standby_connection': True}
+        conn.report_enabled = conn.report_asr_enable = True
+        conn.chat_history_conf = 1
+        conn.report_queue = queue.Queue()
+        conn.device_id = 'device'
+        started = asyncio.Event()
+
+        async def send(data):
+            frame = json.loads(data)
+            if frame['type'] == 'tts' and frame['state'] == 'start':
+                started.set()
+
+        conn.websocket = SimpleNamespace(send=AsyncMock(side_effect=send))
+        with TemporaryDirectory() as directory:
+            workspace = conn.server.workspace_mode = WorkspaceMode(conn.server.device_handlers, Path(directory) / 'mode.json')
+            for i, (text, prompt, status, receipt) in enumerate((
+                ('切到专注模式', '已切换到专注模式。准备好了就说“开始专注”。', 'server_done', True),
+                ('继续学习', '当前专注状态无法执行此操作', 'failed', False),
+                ('开始专注', '开始计时了。', 'server_done', True),
+                ('暂停学习', '计时已暂停。', 'server_done', True),
+                ('切换标准模式', '专注计时已暂停，确定要切到标准模式吗？', 'server_done', False),
+                ('确定', '已切换到标准模式，有事就叫我吧。', 'server_done', True),
+                ('回到专注模式', '回到专注模式了，计时还暂停着。准备好了就说“继续专注”。', 'server_done', True),
+                ('继续专注', '接着计时了。', 'server_done', True),
+                ('结束专注', '这段专注收工。好啦，可以歇口气了。', 'server_done', True),
+            )):
+                if text == '结束专注':
+                    conn.config.update(activeRole='pet', roles=[{'id': 'pet', 'style': 'witty'}])
+                started.clear()
+                conn.websocket.send.reset_mock()
+                key = f'study-{i}'
+                response = await self.api.handle_send(self.request({'text': text, 'deviceId': 'device', 'requestId': key}))
+                self.assertEqual(200, response.status)
+                record = self.api.requests[key]
+                await asyncio.wait_for(started.wait(), 2)
+                queued = [conn.tts.tts_text_queue.get_nowait() for _ in range(3)]
+                self.assertTrue(conn.tts.tts_text_queue.empty())
+                self.assertEqual([SentenceType.FIRST, SentenceType.MIDDLE, SentenceType.LAST],
+                                 [message.sentence_type for message in queued])
+                self.assertEqual(prompt, queued[1].content_detail)
+                self.assertTrue(all(message.sentence_id == record.sentence for message in queued))
+                self.assertEqual('responding', record.status)
+                self.assertEqual(receipt, record.sentence in getattr(conn, 'service_sentences', ()))
+                frames = [json.loads(call.args[0]) for call in conn.websocket.send.await_args_list]
+                self.assertEqual(['stt', 'tts'], [frame['type'] for frame in frames])
+                self.assertFalse(frames[1]['listen_after'])
+                if text in ('切换标准模式', '回到专注模式'):
+                    self.assertEqual('study', workspace.state['mode'])
+                    self.assertEqual('paused', (await workspace.study())['status'])
+
+                response_progress(conn, record.sentence, finished=True)
+                conn.client_is_speaking = False
+                await asyncio.wait_for(record.task, 2)
+                self.assertEqual((status, prompt), (record.status, record.message))
+            self.assertEqual('ended', (await workspace.study())['status'])
+            conn.executor.submit.assert_not_called()
 
     async def test_switch_finishes_before_message_is_submitted(self):
         handler=self.connection()
