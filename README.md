@@ -49,19 +49,40 @@
 
 ## 网页展示
 
-网页控制台提供设备状态、对话记录、长期记忆、日程提醒、音乐播放及角色配置。
+标准模式的概览包含对话入口和设备控制台，顶部可切换工作模式。
 
-![概览与设备控制台](assets/showcase/web/overview.png)
+![标准模式概览与设备控制台](assets/showcase/web/overview.png)
 
 <details>
-<summary>表情预览与屏幕控制</summary>
+<summary>闲聊模式</summary>
 
-![LCD 表情预览、音量、亮度与颜色设置](assets/showcase/web/face-preview.png)
+![闲聊模式概览与话题选择](assets/showcase/web/chat-mode.png)
 
 </details>
 
 <details>
-<summary>对话记录</summary>
+<summary>专注模式</summary>
+
+![专注计时、循环提醒与轻音乐](assets/showcase/web/focus-mode.png)
+
+</details>
+
+<details>
+<summary>音乐模式</summary>
+
+![音乐模式概览、播放控制与歌词](assets/showcase/web/music-mode.png)
+
+</details>
+
+<details>
+<summary>陪伴经历</summary>
+
+![对话、专注、听歌和提醒的累计记录](assets/showcase/web/companion-experience.png)
+
+</details>
+
+<details>
+<summary>聊天室</summary>
 
 ![聊天记录与网页文字对话](assets/showcase/web/chat.png)
 
@@ -77,21 +98,21 @@
 <details>
 <summary>日程提醒</summary>
 
-![单次提醒创建与周期安排](assets/showcase/web/reminders.png)
+![日程提醒与周期安排](assets/showcase/web/reminders.png)
 
 </details>
 
 <details>
 <summary>音乐空间</summary>
 
-![网易云与本地音乐、播放进度及歌词](assets/showcase/web/music.png)
+![音乐空间播放器、专辑封面与歌词](assets/showcase/web/music.png)
 
 </details>
 
 <details>
 <summary>桌面宠物设置</summary>
 
-![项目开发阶段的宠物设置页面](assets/showcase/web/settings.png)
+![宠物名称、性格、唤醒词与音量设置](assets/showcase/web/settings.png)
 
 </details>
 
