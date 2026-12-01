@@ -158,7 +158,7 @@ Python 模型权重不随仓库分发：准备 SenseVoiceSmall 与 Silero VAD，
 - 网页：`npm --prefix xiaozhi-web ci`，再运行 `npm --prefix xiaozhi-web run dev`，默认 5173。
 - 网易云桥接：在 `xiaozhi-python-server/netease-api` 执行 `npm ci`，桥接由 Python 调用。
 - ESP32：在 ESP-IDF 5.5.2 环境中进入固件目录运行 `idf.py build`。当前固定为 ESP32-S3 面包板 LCD 版本，必需的内置提示音已纳入源码；旧蓝牙固定播报已退役。
-- STM32：打开 `stm32/Balance_Car_KEil_HAL/MDK-ARM/Balance_Car_KEil_HAL.uvprojx`，已集成 FreeRTOS 和 OTA，依赖均使用相对路径。独立 Bootloader 工程位于 `Bootloader/MDK-ARM/PetBootloader.uvprojx`。首次安装使用发布命令生成的 `factory-stage2.hex` 整包，普通应用 BIN 不是首次安装整包。
+- STM32 使用 Keil ARMCC 5 和 STM32F1 设备支持包。主应用已集成 FreeRTOS 和 OTA，包含构建所需的源码依赖。 [主应用工程](stm32/Balance_Car_KEil_HAL/MDK-ARM/Balance_Car_KEil_HAL.uvprojx) · [Bootloader 工程](stm32/Balance_Car_KEil_HAL/Bootloader/MDK-ARM/PetBootloader.uvprojx)
 
 NewsNow 为可选外部新闻服务，本次不分发其独立部署目录。需要时自行部署后修改插件地址。
 
@@ -186,7 +186,7 @@ npm --prefix xiaozhi-web run lint
 
 ESP32 在已激活的 ESP-IDF 终端运行 `python scripts/build_ota.py`（工作目录为 `xiaozhi-esp32-main`）。发布命令自动递增修订号、编译并导出 `firmware-releases/esp32/xiaozhi-版本.bin`。普通 `idf.py build` 保留版本。
 
-STM32 在项目根目录运行 `python stm32/Balance_Car_KEil_HAL/OTA/tools/build_stage1.py`。脚本自动生成递增发布号并写入应用，输出 `firmware-releases/stm32/版本/application-ota.zip`。普通 Keil 编译保留版本。网页上传时两端都自动读取固件版本；STM32 清单版本必须与新版应用内部版本一致。
+STM32 在项目根目录运行 `python stm32/Balance_Car_KEil_HAL/OTA/tools/build_stage1.py`。脚本自动生成递增发布号并写入应用，产物位于 `firmware-releases/stm32/版本/`。首次安装或更新 Bootloader 时，用 ST-Link 通过 SWD 烧录包含 Bootloader 和应用的 `factory-stage2.hex` 整包。日常网页更新上传 `application-ota.zip`，其清单版本须与应用内部版本一致。普通 Keil 编译保留版本。
 
 上传后可在固件列表选择“升级 ESP32”或“升级底盘”。上传本身不会立即升级；机器人下次启动也会检查已启用的新版本，优先完成 ESP32 更新，再在后续启动检查底盘。底盘没有报告真实发布版本时跳过自动升级，旧版底盘需先通过网页手动升级一次。电压、停稳和完整性校验继续生效；不会自动反复重试失败升级。
 
@@ -196,4 +196,6 @@ ESP32 手动升级页面在实际读到设备运行目标版本后才显示完�
 
 ## 来源与许可证
 
-项目基于小智相关开源组件扩展，第三方许可证、来源说明和文件头按各模块原位保留；不将上游代码声明为原创。截图展示开发原型，界面可能随版本变化。
+项目基于小智相关开源组件扩展。各模块保留第三方许可证与源码文件头。截图展示开发原型，界面可能随版本变化。
+
+STM32 工程的 FreeRTOS Kernel V10.3.1 来自 STM32CubeF1 V1.8.7。CMSIS-RTOS V2 适配层保留源码中的授权声明。 [FreeRTOS 许可证](stm32/Balance_Car_KEil_HAL/Middlewares/Third_Party/FreeRTOS/License/license.txt) · [STM32 HAL 许可证](stm32/Balance_Car_KEil_HAL/STM32F1xx_HAL_Driver/LICENSE.txt)
