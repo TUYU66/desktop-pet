@@ -144,7 +144,9 @@ def validate(answer, turn, batch):
         if (
             raw.get("retention") != expected_retention
             or not isinstance(evidence, str)
-            or not retention_evidence(turn.latest_user, evidence.strip(), category, explicit, maintenance)
+            or not retention_evidence(
+                turn.latest_user, evidence.strip(), category, explicit, maintenance
+            )
         ):
             continue
         memory = memory_fields(candidate, turn, evidence.strip())

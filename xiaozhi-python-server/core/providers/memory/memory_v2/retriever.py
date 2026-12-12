@@ -177,7 +177,9 @@ def conversation_score(row, intent):
     # An unrelated clause in the source must never surface the stored fact.
     fields = (normalized(row["key"]), normalized(row["content"]))
     hits = sum(any(word in field for field in fields) for word in specific_keywords(intent))
-    overlap = semantic_tokens(intent.query) & (semantic_tokens(fields[0]) | semantic_tokens(fields[1]))
+    overlap = semantic_tokens(intent.query) & (
+        semantic_tokens(fields[0]) | semantic_tokens(fields[1])
+    )
     named_entity = any(token.isascii() and token[0].isalpha() for token in overlap)
     if not hits and not named_entity and len(overlap) < 2:
         return None
@@ -235,8 +237,14 @@ def _read_snapshot(snapshot):
 
 
 async def retrieve(
-    store: MemoryStore, role_id, intents, limit=16, char_budget=9000, *,
-    for_conversation=False, include_closed=True,
+    store: MemoryStore,
+    role_id,
+    intents,
+    limit=16,
+    char_budget=9000,
+    *,
+    for_conversation=False,
+    include_closed=True,
 ) -> RecallBatch:
 
     revision, records = read_snapshot(await store.snapshot(role_id))

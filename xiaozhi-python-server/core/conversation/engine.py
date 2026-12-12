@@ -212,8 +212,7 @@ class ConversationEngine:
             reply = voice_line(self, "study.scope", STUDY_FOCUS_PROMPT)
             wait_chat_future(
                 asyncio.run_coroutine_threadsafe(
-                    say(self, reply, sentence_id=self.sentence_id, count_turn=False),
-                    self.loop,
+                    say(self, reply, sentence_id=self.sentence_id, count_turn=False), self.loop
                 )
             )
             return True
@@ -475,9 +474,11 @@ class ConversationEngine:
                     if result["status"] == "superseded" or self.client_abort or chat_cancelled():
                         return False
                     evidence_context = reply_context(result)
-                    allow_fallback_search = bool(result.get("allow_fallback") and functions and any(
-                        tool["function"]["name"] == "web_search" for tool in functions
-                    ))
+                    allow_fallback_search = bool(
+                        result.get("allow_fallback")
+                        and functions
+                        and any(tool["function"]["name"] == "web_search" for tool in functions)
+                    )
                     if allow_fallback_search:
                         evidence_context += (
                             " 当前公开事实有明确对象、需要核实且现有资料不足时，先调用一次 web_search，再回复。"
@@ -488,9 +489,14 @@ class ConversationEngine:
                 elif searched_this_turn(self):
                     evidence_context = reply_context(self.web_search_last["result"])
                 if functions is not None:
-                    blocked_lookups = LOOKUP_TOOL_NAMES - {"web_search"} if allow_fallback_search else LOOKUP_TOOL_NAMES
+                    blocked_lookups = (
+                        LOOKUP_TOOL_NAMES - {"web_search"}
+                        if allow_fallback_search
+                        else LOOKUP_TOOL_NAMES
+                    )
                     functions = [
-                        tool for tool in functions
+                        tool
+                        for tool in functions
                         if tool["function"]["name"] not in blocked_lookups
                         and (mode != "chat" or tool["function"]["name"] != "direct_answer")
                     ] or None
@@ -538,7 +544,9 @@ class ConversationEngine:
                 if allow_fallback_search:
                     from core.web_search.response import search_response_stream
 
-                    llm_responses = search_response_stream(llm_responses, lambda: self.client_abort or chat_cancelled())
+                    llm_responses = search_response_stream(
+                        llm_responses, lambda: self.client_abort or chat_cancelled()
+                    )
             else:
                 llm_responses = self.llm.response(
                     self.session_id,
@@ -565,7 +573,7 @@ class ConversationEngine:
                 return
             emotion_sent = True
             asyncio.run_coroutine_threadsafe(
-                textUtils.get_emotion(self, prefix[0], sentence_id=current_sentence_id), self.loop,
+                textUtils.get_emotion(self, prefix[0], sentence_id=current_sentence_id), self.loop
             )
 
         first_chunk = True
@@ -595,7 +603,11 @@ class ConversationEngine:
 
                     _DA_STREAM_BUFFER = 5
                     for tc in tool_calls_list:
-                        if not allow_fallback_search and tc["name"] == "direct_answer" and tc.get("arguments"):
+                        if (
+                            not allow_fallback_search
+                            and tc["name"] == "direct_answer"
+                            and tc.get("arguments")
+                        ):
                             da_text = extract_direct_answer_response(tc["arguments"])
                             sent_len = tc.get("_da_sent", 0)
                             if da_text and len(da_text) > sent_len:
@@ -681,9 +693,13 @@ class ConversationEngine:
                     self.logger.bind(tag=TAG).error(f"function call error: {content_arguments}")
 
             if not bHasError and len(tool_calls_list) > 0:
-                fallback_requested = allow_fallback_search and any(tc["name"] == "web_search" for tc in tool_calls_list)
+                fallback_requested = allow_fallback_search and any(
+                    tc["name"] == "web_search" for tc in tool_calls_list
+                )
                 if fallback_requested:
-                    tool_calls_list = [tc for tc in tool_calls_list if tc["name"] != "direct_answer"]
+                    tool_calls_list = [
+                        tc for tc in tool_calls_list if tc["name"] != "direct_answer"
+                    ]
                 direct_answer_calls = [
                     tc for tc in tool_calls_list if tc["name"] == "direct_answer"
                 ]
@@ -739,8 +755,14 @@ class ConversationEngine:
                 response_message.clear()
 
                 tool_results = dispatch_tool_calls(
-                    self, tool_calls_list, allow_chassis=False,
-                    blocked_tools=LOOKUP_TOOL_NAMES - {"web_search"} if fallback_requested else LOOKUP_TOOL_NAMES,
+                    self,
+                    tool_calls_list,
+                    allow_chassis=False,
+                    blocked_tools=(
+                        LOOKUP_TOOL_NAMES - {"web_search"}
+                        if fallback_requested
+                        else LOOKUP_TOOL_NAMES
+                    ),
                 )
                 if tool_results is None:
                     return False

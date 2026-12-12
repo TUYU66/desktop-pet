@@ -8,7 +8,8 @@ from .models import JsonModel, RecallBatch, UserTurn
 from .policy import RETENTION_POLICY
 
 
-PROMPT = """
+PROMPT = (
+    """
 你是长期记忆语义决策器。
 
 你的任务是根据：
@@ -19,7 +20,9 @@ PROMPT = """
 判断本轮是否需要新增、修改、取消、完成、纠正或作废长期记忆，
 并输出最终记忆操作。
 
-""" + RETENTION_POLICY + """
+"""
+    + RETENTION_POLICY
+    + """
 
 relatedMemories 中：
 
@@ -1079,6 +1082,7 @@ observedAt
 没有后续模型替你重新理解、
 修复或审核语义结果。
 """
+)
 
 
 async def decide(model: JsonModel, turn: UserTurn, batch: RecallBatch):

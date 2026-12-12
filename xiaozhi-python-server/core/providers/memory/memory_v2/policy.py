@@ -48,7 +48,9 @@ _REMEMBER_PREFIX = re.compile(
     rf"{_REQUEST_BOUNDARY}\s*{_REQUEST_PREFIX}(?:把(?:下面)?(?:这个|这[件条]事)\s*)?{_REMEMBER}"
     r"(?:以下(?:这[件条]事)?|[一这][件条]事|这个)?[：:，,\s]*(?:(?i:that)\s+)?"
 )
-_REMEMBER_SUFFIX = re.compile(rf"[，,]\s*{_REQUEST_PREFIX}{_REMEMBER}(?:这[件条]事|这个)?\s*[。.！!]*$")
+_REMEMBER_SUFFIX = re.compile(
+    rf"[，,]\s*{_REQUEST_PREFIX}{_REMEMBER}(?:这[件条]事|这个)?\s*[。.！!]*$"
+)
 _REMEMBER_OBJECT = re.compile(
     rf"{_REQUEST_BOUNDARY}\s*{_REQUEST_PREFIX}把\s*(?P<object>[^，,。；;！？!?\r\n]+?)"
     rf"(?:帮我|给我)?{_REMEMBER}\s*(?=$|[，,。；;！!\r\n])"
@@ -59,15 +61,22 @@ _NO_SAVE = re.compile(
 )
 _TURN_VETO = re.compile(
     r"(?:这次|这轮|这一轮|这句话|这段话|上面(?:这些|的话)?|前面(?:这些|的话)?|都|全部)"
-    r"[^，,。；;！？!?\r\n]{0,8}(?:" + _NO_SAVE.pattern
-    + r")|(?:" + _NO_SAVE.pattern + r")(?:这次|这轮|这句话|这段话|上面(?:这些|的话)?|前面(?:这些|的话)?|任何内容"
+    r"[^，,。；;！？!?\r\n]{0,8}(?:"
+    + _NO_SAVE.pattern
+    + r")|(?:"
+    + _NO_SAVE.pattern
+    + r")(?:这次|这轮|这句话|这段话|上面(?:这些|的话)?|前面(?:这些|的话)?|任何内容"
     r"|(?i:\s+(?:this (?:turn|message)|anything)\b))"
 )
 _BARE_VETO = re.compile(
     r"(?:但(?:是)?|不过)?\s*(?:请)?\s*(?:先)?\s*"
-    + r"(?:" + _NO_SAVE.pattern + r")(?:来|它|了|一下|这个|这些|这件事|这条|(?i:\s+(?:this|it|that)))?"
+    + r"(?:"
+    + _NO_SAVE.pattern
+    + r")(?:来|它|了|一下|这个|这些|这件事|这条|(?i:\s+(?:this|it|that)))?"
 )
-_CREDENTIAL = re.compile(r"密码|口令|验证码|(?:私|密)钥|(?:访问|登录|认证)令牌|(?i:api[\s_-]*key|access[\s_-]*token|password)")
+_CREDENTIAL = re.compile(
+    r"密码|口令|验证码|(?:私|密)钥|(?:访问|登录|认证)令牌|(?i:api[\s_-]*key|access[\s_-]*token|password)"
+)
 _TITLE = re.compile(r"《[^》]+》")
 _TRANSIENT = re.compile(
     r"最近|近期|这(?:几|两|三)天|这阵子|这段时间|(?:今|昨|明)天|刚刚?|"
@@ -90,7 +99,7 @@ _RECURRING = re.compile(
 def _clauses(message):
     start = 0
     for mark in _CLAUSE_BREAK.finditer(message):
-        if message[start:mark.start()].strip():
+        if message[start : mark.start()].strip():
             yield start, mark.start()
         start = mark.end()
     if message[start:].strip():
@@ -143,7 +152,11 @@ def retention_evidence(message, evidence, category, explicit, maintenance):
             language = _TITLE.sub("", surrounding)
             if category in {"preference", "habit", "goal"} and _TRANSIENT.search(language):
                 continue
-            if category == "preference" and not explicit and _UNRESOLVED_PREFERENCE.search(language):
+            if (
+                category == "preference"
+                and not explicit
+                and _UNRESOLVED_PREFERENCE.search(language)
+            ):
                 continue
             if category == "habit" and not _RECURRING.search(language):
                 continue

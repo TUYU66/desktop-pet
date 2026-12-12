@@ -1,5 +1,6 @@
 # Offline core tests; no model weights, GPU runtime, credentials or hardware.
 aiohttp==3.13.2
+edge_tts==7.3.1
 httpx==0.28.1
 loguru==0.7.3
 numpy==1.26.4
