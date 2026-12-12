@@ -14,6 +14,8 @@
 
 
 #include "lvgl.h"
+#include <array>
+#include <optional>
 #include <cmath>
 #include <algorithm>
 
@@ -28,7 +30,6 @@ enum class Mood : uint8_t {
     ANGRY    = 2,
     TIRED    = 3,
     CURIOUS  = 4,
-    CLOSED   = 5,
     CONFUSED = 6,
 };
 
@@ -54,18 +55,8 @@ class RoboEyes {
     void set_display_width(int v)         { disp_w_ = v; }
     void set_display_height(int v)        { disp_h_ = v; }
 
-    void set_phase_idle(int v)            { phase_idle_           = v; }
-    void set_phase_listening(int v)       { phase_listening_      = v; }
-    void set_phase_thinking(int v)        { phase_thinking_       = v; }
-    void set_phase_replying(int v)        { phase_replying_       = v; }
-    void set_phase_not_ready(int v)       { phase_not_ready_      = v; }
-    void set_phase_error(int v)           { phase_error_          = v; }
-    void set_phase_muted(int v)           { phase_muted_          = v; }
-    void set_phase_timer_finished(int v)  { phase_timer_finished_ = v; }
-
     // ── Public API ────────────────────────────────────────────────────────────
     void set_mood(Mood m);
-    void set_phase(int phase_id);
 
     RoboEyes(lv_obj_t* parent, int width, int height);
     ~RoboEyes();
@@ -79,6 +70,7 @@ class RoboEyes {
     void SetRequestedEmotion(const char* emotion);
     void SetSpeaking(bool speaking);
     void SetIdle(bool idle);
+    void SetBondStage(int stage);
     void SetConnecting(bool connecting) { connecting_ = connecting; }
 
     // ── LVGL callbacks ────────────────────────────────────────────────────────
@@ -107,15 +99,6 @@ class RoboEyes {
     int      disp_w_            = 240;
     int      disp_h_            = 240;
 
-    int phase_idle_           = 1;
-    int phase_listening_      = 2;
-    int phase_thinking_       = 3;
-    int phase_replying_       = 4;
-    int phase_not_ready_      = 10;
-    int phase_error_          = 11;
-    int phase_muted_          = 12;
-    int phase_timer_finished_ = 20;
-
     // ── LVGL objects ──────────────────────────────────────────────────────────
     lv_obj_t   *screen_   = nullptr;   // dedicated LVGL screen
     lv_obj_t   *draw_obj_ = nullptr;   // full-size obj with draw callback
@@ -142,30 +125,33 @@ class RoboEyes {
     bool dialogue_emotion_ = false;
     uint32_t emotion_hold_until_ = 0;
     bool idle_ = false;
-    bool idle_expression_ = false;
     uint32_t next_idle_ms_ = 0;
     uint8_t last_idle_choice_ = 255;
     uint16_t idle_faces_used_ = 0;
     uint32_t idle_started_ms_ = 0;
-    uint32_t idle_transition_started_ = 0;
-    float idle_face_[8] = {1, 1, .33f, 0, .018f, 0, .13f, 1};
-    float idle_from_[8] = {};
-    float idle_to_[8] = {};
-    bool idle_transition_ = false;
-    float peek_pupil_visibility_ = 0.0f;
-    enum class Effect { NONE, HEARTS, SLEEP, STARS, ANGRY, BLUSH, CONFETTI, DAYDREAM, QUESTION, RAYS, PEEK, BUBBLES, BREATH, MUSIC, TEARS };
-    Effect effect_ = Effect::NONE;
-    uint32_t effect_started_ms_ = 0;
-    uint32_t effect_duration_ms_ = 0;
+    std::optional<uint32_t> idle_snore_started_ms_;
+    int bond_stage_ = 0;
+    using Pose = std::array<float, 14>;
+    Pose pose_ = {1, 1, .45f, 0, .018f, 0, .10f, 1, 0, 0, 0};
+    Pose from_pose_ = pose_;
+    Pose target_pose_ = pose_;
+    uint32_t transition_started_ms_ = 0;
+    bool transitioning_ = false;
+    enum class Effect { NONE, HEARTS, SLEEP, STARS, ANGRY, BLUSH, CONFETTI, DAYDREAM, QUESTION, RAYS, MUSIC, TEARS };
+    struct Accent { Effect kind = Effect::NONE; uint32_t started = 0; uint32_t duration = 0; };
+    Accent accent_;
+    Accent previous_accent_;
+    uint32_t accent_changed_ms_ = 0;
     bool connecting_ = false;
-    struct Expression { const char* name; Mood mood; Effect effect; float pose[8]; int gaze; };
+    struct Expression { const char* name; Mood mood; Effect effect; Pose pose; int gaze = 0; };
     static const Expression* FindExpression(const char* name);
     bool ApplyExpression(const char* name);
+    void ResetIdleCycle(uint32_t now);
     const char* expression_name_ = "neutral";
-    int expression_gaze_ = 0;
     uint32_t requested_until_ = 0;
     void StartEffect(Effect effect, uint32_t duration);
     void draw_effects_(lv_layer_t* layer, const lv_area_t& bounds);
+    void draw_accent_(lv_layer_t* layer, const lv_area_t& bounds, const Accent& accent, float opacity);
 
     // ── Helpers ───────────────────────────────────────────────────────────────
     void draw_eye_(lv_layer_t *layer, float cx, float cy,

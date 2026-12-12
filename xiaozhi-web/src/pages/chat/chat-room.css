@@ -97,4 +97,6 @@
 
 .custom-chat-topic { display: flex; gap: 8px; max-width: 32rem; margin-top: 12px; }
 .custom-chat-topic .ant-input { min-width: 0; }
+.mini-chat-heading .section-heading { flex-wrap: wrap; gap: 8px 16px; }
 .mini-chat-heading h2 { overflow-wrap: anywhere; }
+.auto-chat-topic { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }

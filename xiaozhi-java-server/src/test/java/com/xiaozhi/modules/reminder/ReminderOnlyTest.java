@@ -1,10 +1,8 @@
 package com.xiaozhi.modules.reminder;
 
-import com.xiaozhi.modules.user.entity.UserEntity;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
-import org.springframework.scheduling.annotation.Scheduled;
 import java.time.OffsetDateTime;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -12,14 +10,6 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 class ReminderOnlyTest {
-    @Test void retiredTodoEndpointsNeverQueryOrWriteTheStores() throws Exception {
-        var controller=new TaskController(); var user=new UserEntity(); user.setId(7L);
-        assertEquals(410,controller.retired(user).block().getCode());
-        assertEquals(401,controller.retired(null).block().getCode());
-        assertNull(TaskStore.class.getAnnotation(org.springframework.stereotype.Service.class));
-        assertNull(TaskStore.class.getMethod("clearDeadlineTasks").getAnnotation(Scheduled.class));
-    }
-
     @Test void cancelledHistoryDoesNotConsumeActivePlanQuotaButHundredActivePlansDo() {
         var jdbc=mock(JdbcTemplate.class); var store=mock(ReminderStore.class);
         var plans=new ReminderPlans(jdbc,store);

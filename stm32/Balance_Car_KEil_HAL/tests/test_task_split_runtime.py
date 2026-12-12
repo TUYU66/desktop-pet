@@ -27,6 +27,62 @@ class TaskSplitTests(unittest.TestCase):
             result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_phone_telemetry_does_not_run_at_the_control_task_rate(self):
+        source = r'''
+#include <assert.h>
+#include <stdint.h>
+static uint32_t now;
+static unsigned actions, chassis_polls, uploads;
+static uint32_t HAL_GetTick(void) { return now; }
+static void AppRuntime_ActionPoll(void) { ++actions; }
+static void ChassisLink_Poll(void) { ++chassis_polls; }
+static void SendAutoUp(void) { ++uploads; }
+'''
+        source += function('APP/app.c', 'void app_user(void)')
+        source += r'''
+int main(void) {
+    for (now = 0; now <= 1000; now += 2) {
+        app_user();
+        assert(uploads == now / 200);
+    }
+    assert(actions == 501 && chassis_polls == 501);
+    return 0;
+}
+'''
+        self.compile_run(source)
+
+    def test_bluetooth_exit_waits_for_rest_angle_and_keeps_timeout(self):
+        source = (ROOT / 'BSP/ChassisLink/chassis_link.c').read_text(encoding='utf-8')
+        start = source.index('        if (posture_bluetooth == 3 && Chassis_IsSeated())')
+        end = source.index('        if (result ||', start)
+        harness = r'''
+#include <assert.h>
+#include <stdint.h>
+typedef uint8_t u8;
+static unsigned posture_bluetooth, posture_standing, now, posture_started_ms;
+static unsigned is_seated, rest_result, rest_calls;
+static unsigned HAL_GetTick(void) { return now; }
+static unsigned Chassis_IsSeated(void) { return is_seated; }
+static u8 Chassis_BeginRest(void) { ++rest_calls; return rest_result; }
+static uint8_t settle(uint8_t result) {
+SNIPPET
+    return result;
+}
+int main(void) {
+    posture_bluetooth = 3; posture_standing = 1; rest_result = 3;
+    now = 400;
+    assert(settle(1) == 0 && posture_bluetooth == 3 && rest_calls == 1);
+    now = 500; rest_result = 0;
+    assert(settle(1) == 0 && posture_bluetooth == 2 && posture_standing == 0);
+    posture_bluetooth = 3; rest_result = 3; now = 8000;
+    assert(settle(1) == 2 && posture_bluetooth == 3);
+    is_seated = 1;
+    assert(settle(2) == 1 && posture_bluetooth == 2 && rest_calls == 3);
+    return 0;
+}
+'''
+        self.compile_run(harness.replace('SNIPPET', source[start:end]))
+
     def test_crc_receive_task_only_posts_copied_commands_and_recovers_overflow(self):
         source = r'''
 #include <assert.h>

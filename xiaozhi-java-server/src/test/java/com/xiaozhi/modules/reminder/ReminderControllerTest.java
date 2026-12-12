@@ -2,6 +2,7 @@ package com.xiaozhi.modules.reminder;
 
 import org.junit.jupiter.api.Test;
 import com.xiaozhi.modules.user.entity.UserEntity;
+import org.springframework.test.util.ReflectionTestUtils;
 import liquibase.changelog.ChangeLogParameters;
 import liquibase.parser.ChangeLogParserFactory;
 import liquibase.resource.ClassLoaderResourceAccessor;
@@ -29,6 +30,26 @@ class ReminderControllerTest {
         when(store.act(eq(7L),eq("id"),eq(3L),eq("confirm"),eq(300L),anyLong())).thenThrow(new ReminderStore.Conflict("changed"));
         var result=new ReminderController(store).act(user(),"id",Map.of("version",3,"action","confirm","userId",99)).block(Duration.ofSeconds(2));
         assertEquals(409,result.getCode());
+    }
+    @Test void webConfirmationNotifiesAfterSavingAndIgnoresDuplicateConfirmation() {
+        var store = mock(ReminderStore.class);
+        var scheduler = mock(ReminderScheduler.class);
+        var controller = new ReminderController(store);
+        ReflectionTestUtils.setField(controller, "scheduler", scheduler);
+        var pending = new Reminder("id", 7, "device", "喝水", "awaiting_confirmation",
+            1, 1, 1000, 3, "current-attempt", null, 0, 1, 0);
+        var completed = new Reminder("id", 7, "device", "喝水", "completed",
+            1, 1, 1000, 4, null, null, 0, 2, 0);
+        when(store.get(7L, "id")).thenReturn(pending, completed);
+        when(store.act(eq(7L), eq("id"), eq(3L), eq("confirm"), eq(300L), anyLong())).thenReturn(completed);
+        var body = Map.<String, Object>of("version", 3, "action", "confirm");
+
+        assertEquals(completed, controller.act(user(), "id", body).block(Duration.ofSeconds(2)).getData());
+        var calls = inOrder(store, scheduler);
+        calls.verify(store).act(eq(7L), eq("id"), eq(3L), eq("confirm"), eq(300L), anyLong());
+        calls.verify(scheduler).notifyResolved(pending, "confirm");
+        assertEquals(completed, controller.act(user(), "id", body).block(Duration.ofSeconds(2)).getData());
+        verifyNoMoreInteractions(scheduler);
     }
     @Test void migrationParsesWithExistingChangelogWithoutDatabase() throws Exception {
         try(var resources=new ClassLoaderResourceAccessor()) {

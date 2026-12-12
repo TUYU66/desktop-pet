@@ -123,6 +123,19 @@ void Application::InitializeProtocol() {
                     display->SetStatus(message.c_str());
                 });
             }
+        } else if (strcmp(type->valuestring, "pet_display") == 0) {
+            const auto mode = cJSON_GetObjectItem(root, "mode");
+            if (!cJSON_IsString(mode)) return;
+            PetMode pet_mode;
+            if (!strcmp(mode->valuestring, "standard")) pet_mode = PetMode::Standard;
+            else if (!strcmp(mode->valuestring, "study")) pet_mode = PetMode::Focus;
+            else if (!strcmp(mode->valuestring, "music")) pet_mode = PetMode::Music;
+            else if (!strcmp(mode->valuestring, "chat")) pet_mode = PetMode::Chat;
+            else return;
+            const auto index = cJSON_GetObjectItem(root, "stage");
+            const int stage = cJSON_IsNumber(index) && index->valueint >= 0 && index->valueint <= 4 &&
+                index->valuedouble == index->valueint ? index->valueint : -1;
+            Schedule([display, pet_mode, stage]() { display->SetPetDisplayState(pet_mode, stage); });
         } else if (strcmp(type->valuestring, "pong") == 0) {
             // pong 只证明传输仍在线，不能据此进入监听或延长一轮对话。
         } else if (strcmp(type->valuestring, "tts") == 0) {

@@ -282,19 +282,13 @@ void CalcUpData(void)
 }
 
 
-//自动上报  Automatic reporting
-int g_uptimes = 1; //自动上报 2秒报一次 Automatically report every 2 seconds
 void SendAutoUp(void)
 {
-	g_uptimes --;
-	if ((g_autoup == 1) && (g_uptimes == 0))
+	if (g_autoup == 1)
 	{
 		CalcUpData();
-		AppRuntime_Send(1, updata, 1); //返回协议数据包	Return protocol data packet
+		AppRuntime_Send(1, updata, 1);
 	}
-	if(g_uptimes == 0)
-		 g_uptimes = 1;
-
 }
 
 

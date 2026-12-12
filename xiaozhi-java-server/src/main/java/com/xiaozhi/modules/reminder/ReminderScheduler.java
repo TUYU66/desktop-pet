@@ -81,6 +81,16 @@ public class ReminderScheduler {
         return dispatchBatch(List.of(item));
     }
 
+    void notifyResolved(Reminder previous, String action) {
+        Mono.defer(() -> client.post().uri(baseUrl + "/xiaozhi/reminders/resolved")
+            .header("Service-Key", key)
+            .bodyValue(Map.of("deviceId", previous.deviceId(), "reminderId", previous.id(),
+                "attemptId", previous.attemptId(), "action", action))
+            .retrieve().toBodilessEntity())
+            .timeout(Duration.ofSeconds(2))
+            .subscribe(ignored -> {}, error -> logFailure("停止通知未确认", error));
+    }
+
     private record Reply(Map<?, ?> body, String fallback) {}
 
     Mono<Void> dispatchBatch(List<Reminder> items) {

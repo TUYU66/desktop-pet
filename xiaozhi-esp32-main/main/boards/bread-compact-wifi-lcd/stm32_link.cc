@@ -129,11 +129,24 @@ void Stm32Link::AppBluetoothTask(void* context) {
 }
 
 void Stm32Link::SendAppBluetoothResult(unsigned int id, bool success) {
+    if (app_bluetooth_id_.load() != id) return;
+    app_bluetooth_result_.store((id << 1) | static_cast<unsigned int>(success));
     if (xSemaphoreTake(uart_mutex_, pdMS_TO_TICKS(1000)) != pdTRUE) return;
+    if (app_bluetooth_id_.load() == id) WriteAppBluetoothResult(id, success);
+    xSemaphoreGive(uart_mutex_);
+}
+
+void Stm32Link::WriteAppBluetoothResult(unsigned int id, bool success) {
     char result[40];
     snprintf(result, sizeof(result), "APP_RESULT,%u,%u", id, success ? 1U : 0U);
     WriteFrame(result);
-    xSemaphoreGive(uart_mutex_);
+}
+
+void Stm32Link::ClearAppBluetoothRequest() {
+    app_bluetooth_id_.store(0);
+    app_bluetooth_pending_id_.store(0);
+    app_bluetooth_result_.store(0);
+    CancelBluetoothAnnouncement();
 }
 
 void Stm32Link::OnBluetoothSpeechResult(unsigned int id, bool played) {
@@ -161,6 +174,11 @@ bool Stm32Link::AnnounceAppBluetooth(const AppBluetoothRequest& request, bool su
 
 void Stm32Link::RunAppBluetooth(const AppBluetoothRequest& request) {
     if (app_bluetooth_id_.load() != request.id) return;
+    auto finish = [&](void*) {
+        auto pending = request.id;
+        app_bluetooth_pending_id_.compare_exchange_strong(pending, 0);
+    };
+    std::unique_ptr<void, decltype(finish)> pending_request(this, finish);
     if (request.enabled) {
         auto& app = Application::GetInstance();
         const auto deadline = xTaskGetTickCount() + pdMS_TO_TICKS(4000);
@@ -191,9 +209,10 @@ void Stm32Link::RunAppBluetooth(const AppBluetoothRequest& request) {
     const bool success = request.enabled ? result == "已经站稳，蓝牙控制已开启，可以用手机 App 操控了。" :
         result == "手机移动控制已关闭，保持站立。" || result == "手机移动控制已关闭，我已经坐下了。";
     if (app_bluetooth_id_.load() != request.id) return;
-    if (!success) {
-        SendAppBluetoothResult(request.id, false);
-        AnnounceAppBluetooth(request, false);
+    if (!success || !request.enabled) {
+        if (!success) ESP_LOGW(kTag, "App BLE action id=%u enabled=%d: %s", request.id, request.enabled, result.c_str());
+        SendAppBluetoothResult(request.id, success);
+        AnnounceAppBluetooth(request, success);
         return;
     }
     // Current server TTS voice owns speech/subtitles. No embedded voice fallback.
@@ -358,4 +377,12 @@ std::string Stm32Link::GetStatusJson() const {
            ",\"phase\":\"" + motion.phase + "\",\"lastResult\":\"" + motion.result +
            "\",\"motionValid\":" + (motion.valid ? "true" : "false") + ",\"bluetoothMode\":" +
            (bluetooth_fresh ? (bluetooth_mode_.load() ? "true" : "false") : "null") + ",\"calibration\":" + GetCalibrationJson() + "}";
+}
+
+std::string Stm32Link::GetBluetoothMovementJson() const {
+    std::lock_guard<std::mutex> lock(motion_mutex_);
+    if (!bluetooth_movement_seen_ || ota_exclusive_.load() ||
+        static_cast<TickType_t>(xTaskGetTickCount() - bluetooth_movement_tick_) > pdMS_TO_TICKS(1500)) return {};
+    return "{\"uptimeMs\":" + std::to_string(bluetooth_uptime_ms_) +
+           ",\"movementMs\":" + std::to_string(bluetooth_movement_ms_) + "}";
 }

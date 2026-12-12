@@ -10,15 +10,24 @@ export const modes = [
 export const studyExitNotice = '60 秒内返回可保留专注进度。返回后计时保持暂停，点击「继续」后恢复。';
 type Mode = typeof modes[number];
 type Topic = { title: string; since: number; revision: number };
-type Snapshot = { mode: string; revision: number; topic?: Topic | null; chatSince?: number; serverNow?: number; studyResumeUntil?: number | null };
+type ChatGap = [from: number, until: number];
+type Snapshot = { mode: string; revision: number; topic?: Topic | null; chatSince?: number; chatTopics?: string[];
+  autoChatTopic?: boolean; chatGaps?: ChatGap[]; serverNow?: number; studyResumeUntil?: number | null; chatResumeUntil?: number | null };
+type ChatTopicChange = { title: string } | { autoChatTopic: boolean } | { endChat: true };
 type ModeStore = {
   mode: Mode;
   revision: number;
   topic: Topic | null;
+  chatTopics: string[];
+  autoChatTopic: boolean;
+  savingChatTopic: boolean;
   chatSince: number | null;
+  chatGaps: ChatGap[];
   studyResumeDeadline: number | null;
+  chatResumeDeadline: number | null;
   saving: boolean;
   refresh: (signal: AbortSignal) => Promise<void>;
+  updateChatTopic: (change: ChatTopicChange) => Promise<void>;
   selectMode: (value: string, confirmStudyExit: (prompt?: string) => PromiseLike<boolean> | boolean) => Promise<void>;
 };
 export const useModeTheme = create<ModeStore>((set, get) => {
@@ -27,22 +36,40 @@ export const useModeTheme = create<ModeStore>((set, get) => {
     const mode = modes.find(item => item.value === data?.mode);
     if (!mode || !Number.isSafeInteger(data.revision)) throw new Error('模式响应无效');
     const { revision } = get();
-    const { serverNow, studyResumeUntil } = data;
+    const { serverNow } = data;
     if (data.revision < revision || (data.revision === revision && serverNow !== undefined && serverNow < lastServerSample)) return;
     lastServerSample = serverNow ?? 0;
-    const studyResumeDeadline = typeof serverNow === 'number' && typeof studyResumeUntil === 'number' && studyResumeUntil > serverNow
-      ? performance.now() + (studyResumeUntil - serverNow) : null;
+    const sampledAt = performance.now();
+    const localDeadline = (until?: number | null) =>
+      typeof serverNow === 'number' && typeof until === 'number' && until > serverNow
+        ? sampledAt + (until - serverNow) : null;
     set({ mode, revision: data.revision,
       topic: data.mode === 'chat' && data.topic?.revision === data.revision ? data.topic : null,
+      chatTopics: Array.isArray(data.chatTopics) ? data.chatTopics.filter(title => typeof title === 'string') : [],
+      autoChatTopic: data.autoChatTopic === true,
       chatSince: data.mode === 'chat' && typeof data.chatSince === 'number' && Number.isSafeInteger(data.chatSince) && data.chatSince > 0
         ? data.chatSince : null,
-      studyResumeDeadline });
+      chatGaps: data.mode === 'chat' && Array.isArray(data.chatGaps)
+        ? data.chatGaps.filter(gap => Array.isArray(gap) && gap.length === 2 &&
+          Number.isSafeInteger(gap[0]) && Number.isSafeInteger(gap[1]) && gap[0] < gap[1]) : [],
+      studyResumeDeadline: localDeadline(data.studyResumeUntil),
+      chatResumeDeadline: localDeadline(data.chatResumeUntil) });
   };
   return {
-    mode: modes[0], revision: -1, topic: null, chatSince: null, studyResumeDeadline: null, saving: false,
+    mode: modes[0], revision: -1, topic: null, chatTopics: [], autoChatTopic: false, savingChatTopic: false,
+    chatSince: null, chatGaps: [], studyResumeDeadline: null, chatResumeDeadline: null, saving: false,
     async refresh(signal) {
       const result = await request.get('/devices/mode', { signal });
       if (!signal.aborted) accept(result.data);
+    },
+    async updateChatTopic(change) {
+      if (get().savingChatTopic) return;
+      set({ savingChatTopic: true });
+      try {
+        const body = 'autoChatTopic' in change ? change : { ...change, revision: get().revision };
+        const result = await request.put('/devices/chat-topic', body);
+        accept(result.data);
+      } finally { set({ savingChatTopic: false }); }
     },
     async selectMode(value, confirmStudyExit) {
       if (get().saving || get().mode.value === value) return;

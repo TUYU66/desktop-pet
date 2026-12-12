@@ -57,7 +57,7 @@ class PetPersonalityTests(unittest.TestCase):
 
     def test_every_spoken_scene_has_three_renderable_variants(self):
         values = dict(mode="音乐模式", notice="切换后会暂停计时。", track="《晴天》", order="随机播放",
-                      volume="60%", when="今天下午3点", title="喝水")
+                      volume="60%", when="今天下午3点", title="喝水", topic="旅行见闻")
         conn = SimpleNamespace(config={"activeRole": "pet", "roles": [{"id": "pet"}]})
         for scene, lines in VOICE_LINES.items():
             with self.subTest(scene=scene):

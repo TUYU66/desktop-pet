@@ -15,6 +15,18 @@ class ChassisMusicIntentTests(unittest.TestCase):
                      '他说“断开连接”', '如果断开蓝牙连接'):
             self.assertIsNone(classify_direct_chassis_request(text))
 
+    def test_bluetooth_control_mode_matches_explicit_commands(self):
+        for text in ("开启蓝牙控制模式", "请打开蓝牙控制模式吧", "小兰，进入蓝牙控制模式。", "连接蓝牙控制模式"):
+            with self.subTest(text=text):
+                self.assertEqual(classify_direct_chassis_request(text), "self_chassis_bluetooth_on")
+        for text in ("关闭蓝牙控制模式", "请退出蓝牙控制模式", "断开蓝牙控制模式", "取消蓝牙控制模式"):
+            with self.subTest(text=text):
+                self.assertEqual(classify_direct_chassis_request(text), "self_chassis_bluetooth_off")
+        for text in ("蓝牙控制模式", "不要开启蓝牙控制模式", "怎么开启蓝牙控制模式？",
+                     "他说“开启蓝牙控制模式”", "开启蓝牙控制模式以后会怎样"):
+            with self.subTest(text=text):
+                self.assertIsNone(classify_direct_chassis_request(text))
+
     def test_explicit_sequences(self):
         for text in ("站起来播放音乐", "请站起来，然后播放音乐", "起立再放首歌"):
             self.assertEqual(classify_chassis_music_request(text), "self_chassis_stand_up")

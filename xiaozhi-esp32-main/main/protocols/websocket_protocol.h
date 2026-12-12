@@ -25,6 +25,7 @@ public:
     ManagementServiceState GetManagementServiceState() const override;
     void EnterStandby() override;
     void MaintainConnection(bool allow_reconnect) override;
+    void ReportBluetoothMovement() override;
 
 private:
     EventGroupHandle_t event_group_handle_;  // OpenAudioChannel 等待 server hello 的同步信号。
@@ -41,6 +42,9 @@ private:
     std::atomic<TickType_t> management_tick_{0};
     std::atomic<ManagementServiceState> management_state_{ManagementServiceState::Unknown};
     std::atomic<bool> service_status_supported_{false};
+    std::atomic<bool> bluetooth_movement_live_supported_{false};
+    uint32_t bluetooth_movement_generation_ = 0;
+    unsigned bluetooth_movement_final_reports_ = 0;
     int version_ = 1;  // 1=裸 Opus，2/3=带二进制包头。
     std::atomic<bool> standby_supported_{false};  // 只有双方握手确认后才允许待命保活。
     std::atomic<bool> standby_connecting_{false};  // 后台待命重连时抑制面向用户的错误弹窗。

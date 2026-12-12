@@ -116,6 +116,18 @@ class ChatHandler:
         try:
             if not self.current(record):
                 record.update('unknown','设备连接已变化，结果待核实'); return
+            from core.conversation.workspace_mode import chat_topic_signal, route_input, ControlRejected, ChatTopicQueued
+            workspace = getattr(getattr(conn, 'server', None), 'workspace_mode', None)
+            title = chat_topic_signal(text)
+            if workspace is not None and title is not None:
+                # Older web clients used a synthetic chat message to choose a topic.
+                try:
+                    await workspace.choose_topic(title)
+                except ValueError as error:
+                    record.update('failed', str(error))
+                else:
+                    record.update('server_done', '闲聊话题已选定')
+                return
             previous=getattr(conn,'web_chat_tracking',None)
             from core.conversation.standby import exit_requested, stop_speaking_requested, request_standby
             if exit_requested(text, conn.config.get('customWakeWord', '')) or stop_speaking_requested(text):
@@ -170,7 +182,6 @@ class ChatHandler:
             self.logger.bind(tag=TAG).info('网页请求开始: request_id={}, music_state={}',record.id,getattr(music,'state','stopped'))
             from core.music.conversation import handle_input
             before_sentence=conn.sentence_id
-            from core.conversation.workspace_mode import route_input, ControlRejected
             mode_reply = await route_input(conn, text, web=True)
             if mode_reply:
                 from core.conversation.feedback import ServiceReceipt, say
@@ -187,6 +198,10 @@ class ChatHandler:
                 is_receipt = isinstance(mode_reply, ServiceReceipt)
                 if is_receipt:
                     service_feedback(conn, user_text=text)
+
+                if isinstance(mode_reply, ChatTopicQueued):
+                    record.update('server_done', str(mode_reply))
+                    return
 
                 await pause_for_chat(conn, for_chat=False)
                 if record.status in TERMINAL:

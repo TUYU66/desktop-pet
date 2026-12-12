@@ -99,6 +99,36 @@ class OverlapDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1,sum(call.args[1]==SentenceType.FIRST for call in self.output.await_args_list))
         self.assertFalse(self.conn.chat_lock.locked())
 
+    async def test_web_confirmation_stops_an_in_progress_announcement(self):
+        row = self.items[0]
+        speaking = asyncio.Event()
+
+        async def drain(_conn):
+            speaking.set()
+            await asyncio.Event().wait()
+
+        with patch('core.api.reminder_handler._wait_for_audio_completion', side_effect=drain):
+            delivery = asyncio.create_task(self.api.handle_announce(request(dict(row, deviceId='target'))))
+            self.addAsyncCleanup(self.cancel_delivery, delivery)
+            await asyncio.wait_for(speaking.wait(), 1)
+            response = await self.api.handle_resolved(request(dict(row, deviceId='target', action='confirm')))
+            self.assertEqual(200, response.status)
+            await asyncio.wait_for(delivery, 1)
+        self.assert_stop_sent(self.conn, row['attemptId'])
+
+    async def cancel_delivery(self, task):
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    def assert_stop_sent(self, conn, stream):
+        messages = [json.loads(call.args[0]) for call in conn.websocket.send.await_args_list]
+        stop = next(message for message in messages if message.get('state') == 'stop')
+        self.assertEqual(stream, stop['stream_id'])
+        self.assertTrue(stop['aborted'])
+        self.assertFalse(stop['listen_after'])
+        self.assertTrue(conn.standby)
+
     async def test_new_due_notice_hands_off_previous_melody_and_retains_its_members(self):
         self.conn.chat_lock.acquire(); self.conn.sentence_id='old-stream'
         self.conn.standby=False; self.conn.client_is_speaking=True
@@ -131,6 +161,61 @@ class OverlapDeliveryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GroupMusicTests(unittest.IsolatedAsyncioTestCase):
+    async def test_web_confirmation_stops_the_waiting_music_without_waiting_for_polling(self):
+        conn = connection()
+        conn.chat_lock.acquire()
+        conn.sentence_id = 'stream'
+        conn.standby = False
+        first, second = item('喝水'), item('拿快递')
+        members = [(row['reminderId'], row['attemptId']) for row in (first, second)]
+        music = MusicWait(conn, 'target', first['reminderId'], 'stream', members=members)
+        conn.reminder_music = music
+        api = ReminderHandler(NS(device_handlers={'target': conn}))
+        playing = asyncio.Event()
+        polling = asyncio.Event()
+
+        async def blocked_state(_device):
+            if not playing.is_set():
+                return {'serverNow': 1000, 'musicTrackId': 'track', 'items': [
+                    dict(id=reminder_id, attemptId=attempt, status='awaiting_confirmation', ackDeadline=3000)
+                    for reminder_id, attempt in members]}
+            polling.set()
+            await asyncio.Event().wait()
+
+        async def play_track(_track_id, _volume):
+            playing.set()
+            await asyncio.Event().wait()
+
+        with patch.dict('os.environ', {'XIAOZHI_REMINDER_SERVICE_KEY': 'test-reminder-private'}), \
+             patch('core.reminders.client.state', side_effect=blocked_state), \
+             patch.object(music, 'play_track', side_effect=play_track), \
+             patch('core.reminders.music.melody_packets', return_value=[]), \
+             patch('core.device.face.send_face', new=AsyncMock()):
+            music.task = asyncio.create_task(music.run())
+            try:
+                await asyncio.wait_for(polling.wait(), 2)
+                body = dict(first, deviceId='target', action='confirm')
+                self.assertEqual(401, (await api.handle_resolved(request(body, key='wrong'))).status)
+                await api.handle_resolved(request(dict(body, attemptId=str(uuid.uuid4()))))
+                self.assertEqual(members, music.members)
+                await api.handle_resolved(request(body))
+                self.assertEqual(members[1:], music.members)
+                self.assertFalse(music.task.done())
+                await api.handle_resolved(request(dict(second, deviceId='target', action='confirm')))
+                await asyncio.wait_for(music.task, 1)
+            finally:
+                if not music.task.done():
+                    music.task.cancel()
+                    await asyncio.gather(music.task, return_exceptions=True)
+
+        messages = [json.loads(call.args[0]) for call in conn.websocket.send.await_args_list]
+        stop = next(message for message in messages if message.get('state') == 'stop')
+        self.assertEqual('stream', stop['stream_id'])
+        self.assertTrue(stop['aborted'])
+        self.assertFalse(stop['listen_after'])
+        self.assertTrue(conn.standby)
+        self.assertFalse(conn.chat_lock.locked())
+
     async def test_reminder_music_announces_its_phase_and_uses_music_face(self):
         conn=connection(); conn.chat_lock.acquire(); conn.sentence_id='stream'; conn.standby=False
         conn.audio_flow_control={'sentence_id':'stream','packet_count':1}

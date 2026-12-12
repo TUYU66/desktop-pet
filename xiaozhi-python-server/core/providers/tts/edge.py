@@ -26,6 +26,10 @@ class TTSProvider(TTSProviderBase):
             f"tts-{datetime.now().date()}@{uuid.uuid4().hex}{extension}",
         )
 
+    def _uses_buffered_lookahead(self):
+        return (self.delete_audio_file and self.conn.audio_format == "opus"
+                and not self.conn.config.get("tts_incremental_decode", True))
+
     def to_tts_stream(self, text, opus_handler=None):
         # Keep the file/cache API unchanged; only live replies use incremental decoding.
         if not self.conn.config.get('tts_incremental_decode', True) or self.conn.audio_format != 'opus':
@@ -141,11 +145,11 @@ class TTSProvider(TTSProviderBase):
                             f.write(chunk["data"])
             else:
                 # 返回音频二进制数据
-                audio_bytes = b""
+                audio_bytes = bytearray()
                 async for chunk in communicate.stream():
                     if chunk["type"] == "audio":
-                        audio_bytes += chunk["data"]
-                return audio_bytes
+                        audio_bytes.extend(chunk["data"])
+                return bytes(audio_bytes)
         except Exception as e:
             error_msg = f"Edge TTS请求失败: {e}"
             raise Exception(error_msg)  # 抛出异常，让调用方捕获

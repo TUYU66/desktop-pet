@@ -107,8 +107,7 @@ export default function OtaList() {
     };
   }, []);
   useEffect(() => {
-    if (!ota?.active) return;
-    const timer = window.setInterval(() => void fetchOta(), 2000);
+    const timer = window.setInterval(() => void fetchOta(), ota?.active ? 2000 : 5000);
     return () => window.clearInterval(timer);
   }, [ota?.active, fetchOta]);
   const startUpgrade = (row: any) => Modal.confirm({
@@ -260,7 +259,7 @@ export default function OtaList() {
         {otaError && <Alert type="warning" showIcon title={otaError} description="无法确认当前升级状态，请刷新进度，不要重复发起升级。" />}
         {ota?.recovery && !ota.active && <Alert type="warning" showIcon title={ota.recoveryState === 0 ? '启动日志无效，请使用 ST-Link 整包恢复。' : '底盘处于升级恢复模式，可选择固件重新升级；请先固定车体并确认供电稳定。'} />}
         {ota && !ota.active && !ota.chassisReady && <Alert type="info" title="底盘尚未就绪。首次使用请烧录支持网页升级的固件，连接后等待约 10 秒并刷新进度。" />}
-        {ota && <><p>当前底盘版本：{ota.installedVersion || '尚未报告（可手动升级）'}</p><p>{phases[ota.phase] || '升级状态未知'}{ota.version ? ` · ${ota.version}` : ''}</p>
+        {ota && <><p>当前底盘版本：{ota.installedVersion || '尚未报告（可手动升级）'}</p><p>{phases[ota.phase] || '升级状态未知'}{ota.version ? ` · 目标版本 ${ota.version}` : ''}</p>
           {ota.phase !== 'idle' && <Progress percent={ota.progress || 0} status={ota.phase === 'failed' ? 'exception' : ota.active ? 'active' : ota.phase === 'completed' ? 'success' : 'normal'} />}
           {ota.error && <Alert showIcon type="error" title={ota.error} />}</>}
       </Card>

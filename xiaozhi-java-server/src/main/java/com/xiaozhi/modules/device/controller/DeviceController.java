@@ -60,6 +60,11 @@ public class DeviceController {
         return forwardPanel(HttpMethod.GET, null, null, "/growth");
     }
 
+    @GetMapping("/growth/bluetooth")
+    public Mono<Result<Object>> bluetoothGrowth() {
+        return forwardPanel(HttpMethod.GET, null, null, "/growth/bluetooth");
+    }
+
     @GetMapping("/companion-experience")
     public Mono<Result<Object>> companionExperience(@CurrentUser UserEntity user) {
         if (user == null) return Mono.just(Result.error(401, "未登录"));
@@ -94,6 +99,12 @@ public class DeviceController {
     public Mono<Result<Object>> setMode(@RequestBody Map<String,Object> body) {
         return forwardPanel(HttpMethod.PUT, null, body, "/mode");
     }
+
+    @PutMapping("/chat-topic")
+    public Mono<Result<Object>> updateChatTopic(@RequestBody Map<String,Object> body) {
+        return forwardPanel(HttpMethod.PUT, null, body, "/chat-topic");
+    }
+
     @PostMapping("/panel")
     public Mono<Result<Object>> controlPanel(@RequestBody Map<String,Object> body) {
         return forwardPanel(HttpMethod.POST, null, body);

@@ -82,11 +82,22 @@ void LvglDisplay::SetStatus(const char* status) {
     }
     base_status_ = status;
     if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle || !Application::GetInstance().IsSystemReady()) motion_hint_.clear();
-    lv_label_set_text(status_label_, motion_hint_.empty() ? status : motion_hint_.c_str());
+    RefreshStatusText();
     lv_obj_remove_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
 
     last_status_update_time_ = std::chrono::system_clock::now();
+}
+
+void LvglDisplay::RefreshStatusText() {
+    if (!status_label_) return;
+    const char* text = base_status_.c_str();
+    if (!motion_hint_.empty()) {
+        text = motion_hint_.c_str();
+    } else if (base_status_ == Lang::Strings::STANDBY) {
+        if (const char* standby = StandbyStatusText()) text = standby;
+    }
+    if (strcmp(lv_label_get_text(status_label_), text) != 0) lv_label_set_text(status_label_, text);
 }
 
 void LvglDisplay::ShowNotification(const std::string &notification, int duration_ms) {
@@ -118,15 +129,16 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
     auto codec = board.GetAudioCodec();
     bool motion_busy = false;
     const auto motion_hint = board.GetMotionHint(motion_busy);
+    bool mode_status;
     {
         // UpdateStatusBar runs on the Application main task. UART/worker
         // tasks only publish snapshots; they never touch LVGL objects.
         DisplayLockGuard lock(this);
         const auto hint = app.GetDeviceState() == kDeviceStateIdle && app.IsSystemReady() ? motion_hint : std::string();
-        if (motion_hint_ != hint) {
+        mode_status = StandbyStatusText() != nullptr;
+        if (motion_hint_ != hint || (mode_status && base_status_ == Lang::Strings::STANDBY)) {
             motion_hint_ = hint;
-            if (status_label_) lv_label_set_text(status_label_,
-                motion_hint_.empty() ? base_status_.c_str() : motion_hint_.c_str());
+            RefreshStatusText();
         }
     }
 
@@ -148,7 +160,7 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
     }
 
     // Update time
-    if (app.GetDeviceState() == kDeviceStateIdle && app.IsSystemReady() && motion_hint.empty()) {
+    if (!mode_status && app.GetDeviceState() == kDeviceStateIdle && app.IsSystemReady() && motion_hint.empty()) {
         if (last_status_update_time_ + std::chrono::seconds(10) < std::chrono::system_clock::now()) {
             // Set status to clock "HH:MM"
             time_t now = time(NULL);
@@ -287,14 +299,4 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
 }
 
 void LvglDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
-}
-
-void LvglDisplay::SetPowerSaveMode(bool on) {
-    if (on) {
-        SetChatMessage("system", "");
-        SetEmotion("sleepy");
-    } else {
-        SetChatMessage("system", "");
-        SetEmotion("neutral");
-    }
 }

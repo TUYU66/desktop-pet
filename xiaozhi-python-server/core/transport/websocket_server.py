@@ -77,6 +77,7 @@ class WebSocketServer:
 
         health_task = asyncio.create_task(self.service_health.run(), name="java-health")
         break_task = asyncio.create_task(self.workspace_mode.run_break_reminders(), name="study-breaks")
+        chat_task = asyncio.create_task(self.workspace_mode.run_chat_announcements(), name="chat-announcements")
         growth_task = asyncio.create_task(run_reminder_awards(), name="reminder-growth")
         try:
             async with websockets.serve(
@@ -86,8 +87,9 @@ class WebSocketServer:
         finally:
             health_task.cancel()
             break_task.cancel()
+            chat_task.cancel()
             growth_task.cancel()
-            await asyncio.gather(health_task, break_task, growth_task, return_exceptions=True)
+            await asyncio.gather(health_task, break_task, chat_task, growth_task, return_exceptions=True)
 
     async def _handle_connection(self, websocket: websockets.ServerConnection):
         headers = dict(websocket.request.headers)

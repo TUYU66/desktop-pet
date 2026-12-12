@@ -21,6 +21,16 @@ _STAND = ("站起来", "站起身", "站起", "起立", "起身", "从支架上�
 _TURN_LEFT = ("向左转", "往左转", "朝左转", "左转身", "左转")
 _TURN_RIGHT = ("向右转", "往右转", "朝右转", "右转身", "右转")
 _TURN_AROUND = ("向后转", "往后转", "朝后转", "转身朝后", "向后转身", "掉头", "转过身")
+_BLUETOOTH_ON = (
+    "开启蓝牙控制模式", "打开蓝牙控制模式", "进入蓝牙控制模式", "连接蓝牙控制模式",
+    "开启蓝牙控制", "打开蓝牙控制", "连接蓝牙控制", "进入蓝牙控制", "蓝牙控制",
+    "开启蓝牙", "连接蓝牙", "开启手机遥控", "打开手机遥控", "手机遥控",
+)
+_BLUETOOTH_OFF = (
+    "关闭蓝牙控制模式", "退出蓝牙控制模式", "断开蓝牙控制模式", "取消蓝牙控制模式",
+    "关闭蓝牙控制", "退出蓝牙控制", "断开蓝牙控制", "断开蓝牙连接",
+    "断开蓝牙", "关闭蓝牙", "退出蓝牙", "取消蓝牙控制", "断开连接", "关闭手机遥控", "退出手机遥控",
+)
 TURN_TOOL_NAMES = frozenset({
     "self_chassis_turn_left", "self_chassis_turn_right", "self_chassis_turn_around",
     "self.chassis.turn_left", "self.chassis.turn_right", "self.chassis.turn_around",
@@ -54,8 +64,8 @@ def classify_direct_chassis_request(text: str) -> str | None:
         if phrase.startswith(verb) and _ENDING.fullmatch(phrase[len(verb):]):
             matches.append("self_chassis_rest")
     for verbs, action in (
-        (("开启蓝牙控制", "打开蓝牙控制", "连接蓝牙控制", "进入蓝牙控制", "蓝牙控制", "开启蓝牙", "连接蓝牙", "开启手机遥控", "打开手机遥控", "手机遥控"), "self_chassis_bluetooth_on"),
-        (("关闭蓝牙控制", "退出蓝牙控制", "断开蓝牙控制", "断开蓝牙连接", "断开蓝牙", "关闭蓝牙", "退出蓝牙", "取消蓝牙控制", "断开连接", "关闭手机遥控", "退出手机遥控"), "self_chassis_bluetooth_off"),
+        (_BLUETOOTH_ON, "self_chassis_bluetooth_on"),
+        (_BLUETOOTH_OFF, "self_chassis_bluetooth_off"),
         (_TURN_LEFT, "self_chassis_turn_left"),
         (_TURN_RIGHT, "self_chassis_turn_right"),
         (_TURN_AROUND, "self_chassis_turn_around"),

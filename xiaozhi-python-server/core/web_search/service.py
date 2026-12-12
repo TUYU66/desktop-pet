@@ -11,7 +11,7 @@ from .provider import search_evidence
 
 logger = setup_logging()
 TAG = __name__
-NO_SEARCH = re.compile(r'别(?:再)?(?:查|搜|联网|上网)|不(?:要|用|必|需要|允许).{0,8}(?:查|搜|联网|上网|核实)|离线回答|(?:do not|don.t)\s+(?:search|look up)', re.I)
+NO_SEARCH = re.compile(r'别(?:再)?(?:查|搜|联网|上网)|不(?:要|用|必|需要|允许)(?!(?:设置?|安排)(?:日程)?提醒[，,。！!；;\s]).{0,8}(?:查|搜|联网|上网|核实)|离线回答|(?:do not|don.t)\s+(?:search|look up)', re.I)
 SEARCH_DECLINE = re.compile(r'(?:算了|不用了?|不了|不需要|不要了?)[。！？!? ]*')
 SMALL_TALK = re.compile(r'(?:你好|在吗|谢谢|晚安|今天心情怎么样|我(?:今天)?(?:好累|很开心|好难过))[。！？!?]*')
 LOOKUP_MODES = frozenset({'standard', 'chat'})
@@ -61,7 +61,7 @@ def _context(conn):
     if not users:
         return None
     current = users[-1]
-    text = getattr(current, 'lookup_text', None) or current.content or ''
+    text = current.content or ''
     if text.startswith('{'):
         try:
             wrapped = json.loads(text)

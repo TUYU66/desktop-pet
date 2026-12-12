@@ -1,4 +1,5 @@
-"""Wake control/audio overlap and music reporting through production ingress."""
+"""Wake control, speech buffering, and music reporting through production ingress."""
+import asyncio
 import json
 import queue
 import threading
@@ -186,6 +187,59 @@ class VoiceDuplicateTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual('standard', workspace.state['mode'])
             self.assertEqual([1, 1, 4, 1, 1, 4], [report[0] for report in conn.report_queue.queue])
 
+    async def test_voice_changes_and_ends_chat_topics_with_spoken_feedback(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from core.conversation.workspace_mode import WorkspaceMode
+
+        conn = self.connection()
+        conn.config["customWakeWord"] = "小兰小兰"
+        conn.tts = NS(tts_text_queue=queue.Queue())
+        conn.dialogue = Mock()
+        conn.client_is_speaking = False
+        conn.report_enabled = conn.report_asr_enable = True
+        conn.chat_history_conf = 1
+        conn.report_queue = queue.Queue()
+
+        def spoken():
+            self.assertEqual(3, conn.tts.tts_text_queue.qsize())
+            items = [conn.tts.tts_text_queue.get_nowait() for _ in range(3)]
+            conn.client_is_speaking = False
+            return items[1].content_detail
+
+        with TemporaryDirectory() as directory:
+            workspace = WorkspaceMode({"pet": conn}, Path(directory) / "mode.json")
+            conn.server = NS(workspace_mode=workspace)
+            await workspace.select("chat")
+            await workspace.choose_topic("电影与书")
+            with patch("core.conversation.workspace_mode.choice", return_value="旅行见闻") as choose:
+                await self.recognize(conn, "小兰小兰，换个话题。")
+                self.assertNotIn("电影与书", choose.call_args.args[0])
+            self.assertEqual(workspace.snapshot()["topic"]["title"], "旅行见闻")
+            self.assertTrue(conn.tts.tts_text_queue.empty())
+            await workspace._deliver_chat_announcement()
+            self.assertEqual(spoken(), "好，换个话题。聊聊旅行。你想起的第一个地方是哪里？")
+
+            await self.recognize(conn, "换个话题，聊聊阳台种花。")
+            await workspace._deliver_chat_announcement()
+            self.assertEqual(workspace.snapshot()["topic"]["title"], "阳台种花")
+            self.assertEqual(spoken(), "好，换个话题。那就聊「阳台种花」。你想从哪里说起？")
+
+            await self.recognize(conn, "把话题换成阳台种花。")
+            self.assertEqual(spoken(), "现在就在聊「阳台种花」，可以接着说。")
+            self.assertIsNone(workspace.pending_chat_opening)
+
+            await self.recognize(conn, "结束这个话题。")
+            await workspace._deliver_chat_announcement()
+            snapshot = workspace.snapshot()
+            self.assertEqual((snapshot["mode"], snapshot["topic"], snapshot["chatSince"]), ("chat", None, 0))
+            self.assertEqual(spoken(), "好，这次闲聊就到这里。")
+
+            await self.recognize(conn, "结束闲聊。")
+            self.assertEqual(spoken(), "这次闲聊已经结束了。")
+            self.assertFalse(await workspace._deliver_chat_announcement())
+            self.assertEqual(workspace.state["chatSince"], 0)
+
 
 class TtsBatchTests(unittest.TestCase):
     def provider(self):
@@ -265,3 +319,121 @@ class TtsBatchTests(unittest.TestCase):
         self.assertIn('第三段', spoken[1])
         self.assertEqual(SentenceType.LAST, provider.tts_audio_queue.get_nowait()[0])
         self.assertTrue(provider.tts_text_queue.empty())
+
+    def test_long_tail_without_punctuation_is_not_sent_in_one_request(self):
+        provider = self.provider()
+        provider.tts_text_buff = ['这样做能省下很多不必要的等待' * 14]
+        provider.to_tts_stream = Mock()
+
+        provider._process_remaining_text_stream()
+
+        chunks = [call.args[0] for call in provider.to_tts_stream.call_args_list]
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(0 < len(chunk) <= 80 for chunk in chunks))
+        self.assertEqual(''.join(provider.tts_text_buff), ''.join(chunks))
+
+
+class EdgeLookaheadTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from core.providers.tts.edge import TTSProvider
+
+        self.provider = TTSProvider({}, delete_audio_file=True)
+        self.provider.conn = NS(
+            config={'tts_incremental_decode': False}, audio_format='opus', sample_rate=24000,
+            loop=asyncio.get_running_loop(), stop_event=threading.Event(), sentence_id='old',
+            client_abort=False, input_generation=1,
+        )
+        self.provider.opus_encoder = Mock()
+        self.first_started = asyncio.Event()
+        self.next_started = asyncio.Event()
+        self.release_first = asyncio.Event()
+        self.first_cancelled = asyncio.Event()
+
+        async def synthesize(text, filename):
+            if text.startswith('开头'):
+                self.first_started.set()
+                try:
+                    await self.release_first.wait()
+                except asyncio.CancelledError:
+                    self.first_cancelled.set()
+                    raise
+            elif text.startswith('接着'):
+                self.next_started.set()
+            return text.encode()
+
+        self.provider.text_to_speak = synthesize
+        encoder = patch('core.providers.tts.base.audio_bytes_to_data_stream',
+                        side_effect=lambda audio, *, callback, **kwargs: callback(audio))
+        encoder.start()
+        self.addCleanup(encoder.stop)
+        self.worker = threading.Thread(target=self.provider.tts_text_priority_thread, daemon=True)
+        self.worker.start()
+
+    async def asyncTearDown(self):
+        self.provider.conn.stop_event.set()
+        self.enqueue(SentenceType.FIRST, sentence='wake-worker')
+        await asyncio.to_thread(self.worker.join, 2)
+        self.assertFalse(self.worker.is_alive())
+
+    def enqueue(self, kind, text=None, sentence='old'):
+        content = ContentType.TEXT if text is not None else ContentType.ACTION
+        self.provider.tts_text_queue.put(TTSMessageDTO(sentence, kind, content, text))
+
+    async def output(self):
+        return await asyncio.to_thread(self.provider.tts_audio_queue.get, True, 2)
+
+    async def test_slow_opening_does_not_block_next_synthesis_or_reorder_audio(self):
+        self.provider._process_audio_file_stream = Mock(
+            side_effect=lambda filename, *, callback: callback(b'cue')
+        )
+        self.enqueue(SentenceType.FIRST)
+        self.enqueue(SentenceType.MIDDLE, '开头这句话先拿来测试小兰如何播报。')
+        await asyncio.wait_for(self.first_started.wait(), 2)
+        self.enqueue(SentenceType.MIDDLE, '接着详细回答应该讲清楚先做什么再做什么。')
+        self.provider.tts_text_queue.put(
+            TTSMessageDTO('old', SentenceType.MIDDLE, ContentType.FILE, content_file=__file__)
+        )
+        self.enqueue(SentenceType.LAST)
+
+        await asyncio.wait_for(self.next_started.wait(), 2)
+        self.assertTrue(self.provider.tts_audio_queue.empty())
+        self.release_first.set()
+        items = [await self.output() for _ in range(6)]
+
+        self.assertEqual(
+            [SentenceType.FIRST, SentenceType.MIDDLE, SentenceType.FIRST,
+             SentenceType.MIDDLE, SentenceType.MIDDLE, SentenceType.LAST],
+            [item[0] for item in items],
+        )
+        self.assertTrue(items[0][2].startswith('开头'))
+        self.assertTrue(items[2][2].startswith('接着'))
+        self.assertEqual([item[2].encode() for item in items[0:4:2]], [item[1] for item in items[1:4:2]])
+        self.assertEqual(b'cue', items[4][1])
+
+    async def test_opening_plays_before_more_text_or_last_arrives(self):
+        self.enqueue(SentenceType.FIRST)
+        self.enqueue(SentenceType.MIDDLE, '开头这句话先拿来测试小兰如何播报。')
+        await asyncio.wait_for(self.first_started.wait(), 2)
+
+        self.release_first.set()
+        self.assertEqual(SentenceType.FIRST, (await self.output())[0])
+        self.assertEqual(SentenceType.MIDDLE, (await self.output())[0])
+
+    async def test_abort_discards_both_prepared_segments_even_before_sentence_id_changes(self):
+        self.enqueue(SentenceType.FIRST)
+        self.enqueue(SentenceType.MIDDLE, '开头这句话先拿来测试小兰如何播报。')
+        await asyncio.wait_for(self.first_started.wait(), 2)
+        self.enqueue(SentenceType.MIDDLE, '接着的话已经合成好了但不能在打断后播报。')
+        await asyncio.wait_for(self.next_started.wait(), 2)
+
+        self.provider.conn.input_generation += 1
+        await asyncio.wait_for(self.first_cancelled.wait(), 2)
+        self.assertTrue(self.provider.tts_audio_queue.empty())
+
+        self.provider.conn.sentence_id = 'new'
+        self.enqueue(SentenceType.FIRST, sentence='new')
+        self.enqueue(SentenceType.MIDDLE, '好的。', sentence='new')
+        self.enqueue(SentenceType.LAST, sentence='new')
+        items = [await self.output() for _ in range(3)]
+        self.assertEqual(['new'] * 3, [item[3] for item in items])
+        self.assertEqual('好的', items[0][2])

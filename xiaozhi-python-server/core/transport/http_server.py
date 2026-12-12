@@ -48,10 +48,36 @@ class SimpleHttpServer:
         except ValueError as error:
             return web.json_response({"code": 400, "msg": str(error)}, status=400)
 
+    async def chat_topic(self, request):
+        workspace = self.ws_server.workspace_mode
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("闲聊话题参数无效")
+            if body.keys() == {"autoChatTopic"}:
+                await workspace.set_auto_chat_topic(body["autoChatTopic"])
+            elif body.keys() == {"title", "revision"} and type(body["revision"]) is int:
+                await workspace.choose_topic(body["title"], revision=body["revision"])
+            elif body.keys() == {"endChat", "revision"} and body["endChat"] is True and type(body["revision"]) is int:
+                await workspace.end_chat(body["revision"])
+            else:
+                raise ValueError("闲聊话题参数无效")
+            return web.json_response({"code": 0, "data": workspace.snapshot()})
+        except ValueError as error:
+            return web.json_response({"code": 400, "msg": str(error)}, status=400)
+
     async def growth(self, request):
         from core.conversation.growth import snapshot, sync_reminder_awards
         await sync_reminder_awards()
         return web.json_response({"code": 0, "data": await asyncio.to_thread(snapshot)})
+
+    async def bluetooth_growth(self, request):
+        from core.conversation.growth import bluetooth_movement_progress, bluetooth_movement_waiting
+        progress = await asyncio.to_thread(bluetooth_movement_progress)
+        connections = [conn for conn in getattr(self.ws_server, "device_handlers", {}).values()
+                       if not conn.stop_event.is_set()]
+        progress["waiting"] = not connections or any(bluetooth_movement_waiting(conn) for conn in connections)
+        return web.json_response({"code": 0, "data": progress})
 
     async def companion_activity(self, request):
         from core.conversation.growth import companion_activity
@@ -119,8 +145,10 @@ class SimpleHttpServer:
                         web.post("/xiaozhi/device/tuning", self.tuning_handler.handle),
                         web.get("/xiaozhi/device/panel", self.device_panel_handler.handle),
                         web.get("/xiaozhi/device/growth", self.growth),
+                        web.get("/xiaozhi/device/growth/bluetooth", self.bluetooth_growth),
                         web.get("/xiaozhi/device/companion-experience", self.companion_activity),
                         web.get("/xiaozhi/device/mode", self.mode),
+                        web.put("/xiaozhi/device/chat-topic", self.chat_topic),
                         web.get("/xiaozhi/device/study", self.study),
                         web.post("/xiaozhi/device/study", self.study),
                         web.put("/xiaozhi/device/mode", self.mode),
@@ -145,6 +173,7 @@ class SimpleHttpServer:
                         web.post("/xiaozhi/chat/send", self.chat_handler.handle_send),
                         web.get("/xiaozhi/chat/requests/{requestId}", self.chat_handler.handle_request_status),
                         web.post("/xiaozhi/reminders/announce", self.reminder_handler.handle_announce),
+                        web.post("/xiaozhi/reminders/resolved", self.reminder_handler.handle_resolved),
                         web.delete("/xiaozhi/memory/{sessionId}", self.chat_handler.handle_clear_memory),
                     ]
                 )

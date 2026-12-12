@@ -5,6 +5,14 @@ export function chatTime(value: string): number {
   return Date.parse(/[zZ]$|[+-]\d{2}:?\d{2}$/.test(normalized) ? normalized : normalized + '+08:00');
 }
 
+export function isInChatSession(
+  value: string, since: number | null, gaps: readonly (readonly [from: number, until: number])[],
+): boolean {
+  if (since === null) return false;
+  const time = chatTime(value);
+  return time >= since && !gaps.some(([from, until]) => time >= from && time < until);
+}
+
 const dayFormatter = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
 });

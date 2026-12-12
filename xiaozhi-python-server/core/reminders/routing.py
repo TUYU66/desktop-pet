@@ -56,8 +56,6 @@ async def route(conn, text, handler):
     explicit_edit = edit_request(text)
     control = query or bool(all_ack(text)) or reply_candidate(conn,text) or bool(re.search(r'收到|知道了|查看|查询|列出|有哪些|什么日程|什么提醒|日程安排|日程列表|今天.{0,8}安排|明天.{0,8}安排|周期计划.*有什么|提醒.*有什么|暂停|恢复|取消.+|不用提醒|关闭提醒|关掉吧',text)
                    or re.fullmatch(r'(?:今天|明天)(?:的)?(?:提醒|日程)',short))
-    if explicit_create or explicit_edit or control:
-        conn.schedule_invitation=None  # A new explicit operation is not consent to an older offer.
     if re.search(r'收到|知道了',text) and re.search(r'吗[ 。！!，,]*$|是否|是不是|没收到|没有收到|不要.*(?:确认|收到|完成)|[“”"]',text): return None
     if expired and not active and (short in RETRY or fields(short) and not control and not explicit_create and not explicit_edit):
         return '刚才的日程追问已失效，你先在日程页面看一下存了哪些，再告诉我要安排什么吧。'

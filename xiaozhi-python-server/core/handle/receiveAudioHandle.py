@@ -121,8 +121,12 @@ async def _route_chat(conn, text, display_text):
         service_feedback(conn, user_text=actual_text)
         return
 
-    from core.conversation.workspace_mode import route_input, current_mode
+    from core.conversation.workspace_mode import route_input, current_mode, ChatTopicQueued
     mode_reply = await route_input(conn, actual_text)
+    if isinstance(mode_reply, ChatTopicQueued):
+        from core.reporting.chat_reports import service_feedback
+        service_feedback(conn, user_text=actual_text)
+        return
     if mode_reply:
         from core.music.conversation import say
         if conn.client_is_speaking:

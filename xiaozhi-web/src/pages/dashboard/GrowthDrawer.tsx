@@ -9,6 +9,13 @@ import CountUp from '../../components/react-bits/CountUp';
 import { startPolling } from '../../utils/polling';
 
 type GrowthTask = [name: string, rule: string, progress: string, quota?: { complete: boolean; detail: string | null }];
+type BluetoothProgress = {
+  day: string;
+  completed: number;
+  progress: string;
+  quota: NonNullable<GrowthTask[3]>;
+  waiting: boolean;
+};
 
 type Growth = {
   dailyLimit: number; maxPoints: number; stageIndex: number; stages: {name: string; start: number}[]; tasks: GrowthTask[];
@@ -23,10 +30,12 @@ const recordDate: Intl.DateTimeFormatOptions = {
 
 export default function GrowthDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [growth, setGrowth] = useState<Growth | null>(null);
+  const [bluetooth, setBluetooth] = useState<BluetoothProgress | null>(null);
+  const [bluetoothUnavailable, setBluetoothUnavailable] = useState(false);
   const [error, setError] = useState(false);
   useEffect(() => {
     if (!open) return;
-    const polling = startPolling(async signal => {
+    const growthPolling = startPolling(async signal => {
       try {
         const result = await request.get<{ data: Growth }, { data: Growth }>('/devices/growth', { signal });
         if (!result.data || !Array.isArray(result.data.records) || !result.data.stages?.[result.data.stageIndex] || !Array.isArray(result.data.tasks)) throw new Error();
@@ -36,16 +45,38 @@ export default function GrowthDrawer({ open, onClose }: { open: boolean; onClose
         return false;
       }
     }, { interval: 3000, maxInterval: 15000 });
-    return () => polling.stop();
+    let last: BluetoothProgress | undefined;
+    const bluetoothPolling = startPolling(async signal => {
+      try {
+        const { data } = await request.get<{ data: BluetoothProgress }, { data: BluetoothProgress }>(
+          '/devices/growth/bluetooth', { signal },
+        );
+        if (!data || !Number.isInteger(data.completed) || typeof data.waiting !== 'boolean' || !data.quota) {
+          throw new Error('蓝牙进度暂不可用');
+        }
+        if (signal.aborted) return;
+        if (last && (data.day !== last.day || data.completed !== last.completed)) growthPolling.refresh();
+        last = data;
+        setBluetooth(data);
+        setBluetoothUnavailable(false);
+      } catch {
+        if (!signal.aborted) setBluetoothUnavailable(true);
+        return false;
+      }
+    }, { interval: 1000, maxInterval: 8000 });
+    return () => { bluetoothPolling.stop(); growthPolling.stop(); };
   }, [open]);
   return <Drawer title="成长面板" placement="right" size="min(440px, 100vw)" open={open} onClose={onClose}
     className="growth-drawer">
     {error && <Alert className="growth-update-warning" type="warning" title="成长数据暂时无法更新，正在重试" />}
-    {growth ? <GrowthPanel growth={growth} open={open} /> : !error && <div className="growth-loading"><Spin aria-label="正在读取成长数据" /></div>}
+    {growth ? <GrowthPanel growth={growth} open={open} bluetooth={bluetooth}
+      bluetoothUnavailable={bluetoothUnavailable} /> : !error && <div className="growth-loading"><Spin aria-label="正在读取成长数据" /></div>}
   </Drawer>;
 }
 
-function GrowthPanel({ growth, open }: { growth: Growth; open: boolean }) {
+function GrowthPanel({ growth, open, bluetooth, bluetoothUnavailable }: {
+  growth: Growth; open: boolean; bluetooth: BluetoothProgress | null; bluetoothUnavailable: boolean;
+}) {
   const [showProgress, setShowProgress] = useState(false);
   const { points, todayPoints, records, dailyLimit, maxPoints, stages, stageIndex, tasks } = growth;
   const current = stages[stageIndex];
@@ -94,7 +125,10 @@ function GrowthPanel({ growth, open }: { growth: Growth; open: boolean }) {
       </section>
       <section className="growth-details" aria-labelledby="growth-tasks">
         <div className="growth-heading"><h3 id="growth-tasks">今日任务</h3><span className="growth-daily">已得 {todayPoints} / {dailyLimit} 点</span></div>
-        <ul className="growth-tasks">{tasks.map(([name, rule, progress, quota]) => {
+        <ul className="growth-tasks">{tasks.map(([name, rule, taskProgress, taskQuota]) => {
+          const isBluetooth = name === '蓝牙控制移动';
+          const progress = isBluetooth ? bluetooth?.progress ?? taskProgress : taskProgress;
+          const quota = isBluetooth ? bluetooth?.quota ?? taskQuota : taskQuota;
           const label = name === '一起听歌' ? progress.replace(/^今日\s*\d+\s*首\s*·\s*/, '') : progress;
           const complete = quota?.complete ?? (['已完成', '已加分'].includes(label) || label.startsWith('已达上限'));
           return <li key={name}>
@@ -102,6 +136,7 @@ function GrowthPanel({ growth, open }: { growth: Growth; open: boolean }) {
             <div className="growth-task-progress">
               <span className="growth-task-status" data-complete={complete}>{label}</span>
               {quota?.detail && <small>{quota.detail}</small>}
+              {isBluetooth && !complete && (bluetoothUnavailable || bluetooth?.waiting) && <small>等待设备上报</small>}
             </div>
           </li>;
         })}</ul>

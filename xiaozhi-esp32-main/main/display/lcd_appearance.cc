@@ -66,16 +66,46 @@ void LcdDisplay::InitializeLcdThemes() {
 
 
 void LcdDisplay::SetStatus(const char* status) {
-    LvglDisplay::SetStatus(status);
-    if (!robo_eyes_ || !status) return;
+    if (!status) return;
     DisplayLockGuard lock(this);
-    robo_eyes_->SetIdle(strcmp(status, Lang::Strings::STANDBY) == 0);
+    const bool standby = strcmp(status, Lang::Strings::STANDBY) == 0;
+    const bool entering_standby = standby && base_status_ != Lang::Strings::STANDBY;
+    if (entering_standby) standby_status_started_us_ = esp_timer_get_time();
+    LvglDisplay::SetStatus(status);
+    if (!robo_eyes_) return;
     robo_eyes_->SetSpeaking(strcmp(status, Lang::Strings::SPEAKING) == 0 || strcmp(status, "播放音乐") == 0 || strcmp(status, "提醒中") == 0);
-    if (strcmp(status, Lang::Strings::LISTENING) == 0) {
+    robo_eyes_->SetIdle(standby);
+    if (!strcmp(status, Lang::Strings::LISTENING)) {
         robo_eyes_->SetEmotion("listening");
-    } else if (strcmp(status, Lang::Strings::STANDBY) == 0) {
+    } else if (!strcmp(status, "正在听你说") || !strcmp(status, "正在识别")) {
+        robo_eyes_->SetEmotion("listening_active");
+    } else if (!strcmp(status, "没听清，请再说一次") || !strcmp(status, "识别超时，请再说一次") ||
+               !strcmp(status, "识别失败，请再说一次")) {
+        robo_eyes_->SetEmotion("confused");
+    } else if (entering_standby) {
         robo_eyes_->SetEmotion("neutral");
     }
+}
+
+const char* LcdDisplay::StandbyStatusText() const {
+    if (!robo_eyes_) return nullptr;
+    if (((esp_timer_get_time() - standby_status_started_us_) / 5000000) % 2) return Lang::Strings::STANDBY;
+    switch (pet_mode_) {
+        case PetMode::Focus: return "专注模式";
+        case PetMode::Music: return "音乐模式";
+        case PetMode::Chat: return "闲聊模式";
+        default: return "标准模式";
+    }
+}
+
+void LcdDisplay::SetPetDisplayState(PetMode mode, int stage) {
+    DisplayLockGuard lock(this);
+    if (pet_mode_ != mode) {
+        pet_mode_ = mode;
+        standby_status_started_us_ = esp_timer_get_time();
+        RefreshStatusText();
+    }
+    if (robo_eyes_ && stage >= 0) robo_eyes_->SetBondStage(stage);
 }
 
 void LcdDisplay::SetConnecting(bool connecting) {

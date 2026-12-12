@@ -4,8 +4,7 @@ from .models import JsonModel, ProtocolError, RetrievalIntent, UserTurn, text
 from .policy import RETENTION_POLICY
 
 
-PROMPT = (
-    """
+PROMPT = """
 你是长期记忆检索意图提取器。
 
 你的唯一任务是分析 latestUser：
@@ -203,9 +202,7 @@ time
 如果 latestUser 没有需要长期记忆处理的信息：
 
 {"items":[]}
-"""
-    + RETENTION_POLICY
-)
+""" + RETENTION_POLICY
 
 
 async def extract(model: JsonModel, turn: UserTurn) -> tuple[RetrievalIntent, ...]:

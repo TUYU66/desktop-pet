@@ -23,6 +23,7 @@ public:
     bool IsConnected() const { return LinkFresh(); }
     void OnBluetoothSpeechResult(unsigned int id, bool played);
     int GetBluetoothControlState() const; // -1=unknown, 0=off, 1=on; fresh STM32 feedback only.
+    std::string GetBluetoothMovementJson() const;
     std::string GetMotionHint(bool& busy) const;
     std::string GetCalibrationJson() const;
     std::string RequestCalibration(const std::string& operation, int wheel, int pwm, bool confirmed, unsigned int expected_session, unsigned int sample_tick);
@@ -48,6 +49,9 @@ private:
     static void OtaTask(void* context);
     void RunOta(const OtaWork& work);
     void OtaProgress(const char* phase, int progress, const std::string& error = "");
+    uint32_t FreshInstalledOtaVersion() const;
+    void ReconcileOtaVersion(uint32_t reported_version);
+    void SaveOtaResultLocked();
     std::atomic<bool> ota_running_{false}, ota_exclusive_{false};
     std::atomic<bool> ota_supported_{false};
     std::atomic<int> boot_recovery_state_{-1};
@@ -63,8 +67,12 @@ private:
     void RunAppBluetooth(const AppBluetoothRequest& request);
     bool AnnounceAppBluetooth(const AppBluetoothRequest& request, bool success);
     void SendAppBluetoothResult(unsigned int id, bool success);
+    void WriteAppBluetoothResult(unsigned int id, bool success);
+    void ClearAppBluetoothRequest();
     QueueHandle_t app_bluetooth_queue_{nullptr};
     std::atomic<unsigned int> app_bluetooth_id_{0};
+    std::atomic<unsigned int> app_bluetooth_pending_id_{0};
+    std::atomic<unsigned int> app_bluetooth_result_{0}; // Request ID in the high bits, result in bit 0.
     std::atomic<bool> app_bluetooth_target_{false};
     bool BatteryFresh() const;
     bool LinkFresh() const;
@@ -126,9 +134,13 @@ private:
     int motion_rest_{0};
     int posture_state_{0};
     bool posture_seen_{false};
+    uint32_t posture_uptime_ms_{0};
     TickType_t posture_tick_{0};
     bool motion_stopped_{true}; // DIAG,M sample; protected by motion_mutex_.
     bool motion_seen_{false};
+    bool bluetooth_movement_seen_{false};
+    TickType_t bluetooth_movement_tick_{0};
+    uint32_t bluetooth_uptime_ms_{0}, bluetooth_movement_ms_{0};
     SemaphoreHandle_t uart_mutex_{nullptr};
     SemaphoreHandle_t request_mutex_{nullptr};
     SemaphoreHandle_t reply_semaphore_{nullptr};

@@ -55,7 +55,7 @@ public class AuthFilter implements WebFilter {
 
         // 记忆服务不允许“多用户时随意选第一个”。浏览器仍使用正常 Bearer 鉴权。
         String serviceKey=exchange.getRequest().getHeaders().getFirst("Service-Key");
-        if(path.startsWith("/xiaozhi/api/reminders/internal/")||path.startsWith("/xiaozhi/api/tasks/internal/")) {
+        if(path.startsWith("/xiaozhi/api/reminders/internal/")) {
             String expected=reminderServiceKey;
             if(!validKey(expected,serviceKey)) {
                 exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED); return exchange.getResponse().setComplete();
@@ -71,7 +71,7 @@ public class AuthFilter implements WebFilter {
                 exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED); return exchange.getResponse().setComplete();
             });
         }
-        if((path.startsWith("/xiaozhi/api/reminders")||path.startsWith("/xiaozhi/api/tasks"))&&serviceKey!=null) {
+        if(path.startsWith("/xiaozhi/api/reminders")&&serviceKey!=null) {
             exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
             return exchange.getResponse().setComplete();
         }

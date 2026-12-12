@@ -51,3 +51,9 @@ class PingMessageHandler(TextMessageHandler):
 
         except Exception as e:
             conn.logger.error(f"处理PING消息时发生错误: {e}")
+            return
+
+        from core.conversation.growth import accept_bluetooth_movement
+        await accept_bluetooth_movement(conn, msg_json.get("bluetoothMovement"))
+        from core.device.face import sync_pet_display
+        await sync_pet_display(conn)

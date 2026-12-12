@@ -33,3 +33,15 @@ test('focus mode announces the right command receipt for new and old wording', (
   assert.deepEqual([...receipts], ['0', '2', '4']);
   assert.deepEqual([...hidden], ['1', '3', '5']);
 });
+
+test('legacy topic selection signals stay hidden while the opening stays visible', () => {
+  const rows = [
+    { id: 1, chatType: '1', content: '聊天主题：旅行见闻' },
+    { id: 2, chatType: '2', content: '你想起的第一个地方是哪里？' },
+    { id: 3, chatType: 'user', content: '聊天主题: 阳台种花' },
+    { id: 4, chatType: 'assistant', content: '那就聊阳台种花。' },
+    { id: 5, chatType: '1', content: '想聊聊山上的风景' },
+  ];
+  const { hidden } = serviceHistory(rows);
+  assert.deepEqual([...hidden], ['1', '3']);
+});

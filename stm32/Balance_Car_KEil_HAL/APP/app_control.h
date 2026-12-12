@@ -45,6 +45,7 @@ void Chassis_TurnWatchdog(void);
 u8 Chassis_TurnFailurePhase(void);
 u8 Chassis_PostureResult(u8 standing);
 void Chassis_FormatState(char *text, unsigned int size);
+void Chassis_FormatBluetoothMovement(char *text, unsigned int size);
 void Chassis_FormatDiagnostics(char *motion, unsigned int motion_size,
                                char *sensors, unsigned int sensors_size);
 void Chassis_FormatControlDiagnostics(char *text, unsigned int size,

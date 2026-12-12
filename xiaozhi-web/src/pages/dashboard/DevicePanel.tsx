@@ -13,9 +13,10 @@ type Snapshot = { deviceId: string; online: boolean; observedAt: number; deviceS
     posture?:string;bluetoothMode?:boolean|null;activeAction?:string;busy?:boolean;phase?:string;lastResult?:string;motionValid?:boolean;calibration?:CalibrationState};
   face: {eyeColor:number;mouthColor:number;expression:string} | null; controls: Record<string,boolean>;
   music: {state:string;title:string;artist:string;name:string;error?:string} | null };
-const expressions=[['neutral','普通'],['happy','开心'],['laughing','大笑'],['loving','喜爱'],['angry','生气'],['sad','难过'],['crying','哭泣'],['tired','疲惫'],['sleepy','困倦'],['confused','疑惑'],['curious','好奇'],['surprised','惊讶'],['shy','害羞'],['confident','自信'],['winking','眨眼'],['peek_left','向左偷看'],['peek_right','向右偷看'],['daydream','发呆'],['yawn','打哈欠']].map(([value,label])=>({value,label}));
+// Keep the sleepy command recognized by older firmware. New firmware treats it as snoring.
+const expressions=[['neutral','普通'],['happy','开心'],['laughing','大笑'],['loving','喜爱'],['angry','生气'],['sad','关切'],['crying','哭泣'],['sleepy','打呼噜'],['confused','疑惑'],['curious','好奇'],['surprised','惊讶'],['shy','害羞'],['confident','自信'],['winking','眨眼'],['peek_left','向左偷看'],['peek_right','向右偷看'],['daydream','发呆'],['yawn','打哈欠']].map(([value,label])=>({value,label}));
 const stateNames: Record<number,string>={0:'未知',1:'启动中',2:'配网中',3:'待命',4:'连接中',5:'聆听中',6:'说话中',7:'升级中',8:'激活中',9:'音频测试',10:'设备异常'};
-const faceNames: Record<string,string>={...Object.fromEntries(expressions.map(e=>[e.value,e.label])),singing:'唱歌',thinking:'思考',listening:'聆听',reminder_ack:'提醒已确认',reminder_call:'提醒呼叫',reminder_wait:'等待提醒确认'};
+const faceNames: Record<string,string>={...Object.fromEntries(expressions.map(e=>[e.value,e.label])),snoring:'打呼噜',tired:'打呼噜',chuckle:'轻笑',singing:'唱歌',thinking:'思考',listening:'聆听',reminder_ack:'提醒已确认',reminder_call:'提醒呼叫',reminder_wait:'等待提醒确认'};
 const hex=(n:number)=>'#'+n.toString(16).padStart(6,'0');
 const actionNames: Record<string,string>={stand_up:'起立',rest:'休息',turn_left:'左转',turn_right:'右转',turn_around:'向后转',bluetooth_on:'开启蓝牙控制',bluetooth_off:'退出蓝牙控制'};
 const phaseNames: Record<string,string>={idle:'无进行中的动作',rising:'正在起立',settling_before:'等待站稳后转向',rotating:'正在转向',settling_after:'等待转向后站稳',resting:'休息阶段',waiting_audio:'等待播报结束',awaiting_confirmation:'等待接收确认',awaiting_feedback:'等待动作反馈'};

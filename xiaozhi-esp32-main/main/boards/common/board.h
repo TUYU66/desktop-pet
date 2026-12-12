@@ -80,6 +80,7 @@ public:
     virtual bool IsChassisConnected() const { return true; } // Boards without a chassis need no UART readiness gate.
     virtual void OnBluetoothSpeechResult(unsigned int id, bool played) {}
     virtual int GetBluetoothControlState() const { return -1; }
+    virtual std::string GetBluetoothMovementJson() const { return {}; }
     virtual std::string GetMotionHint(bool& busy) { busy = false; return ""; }
     virtual std::string GetSystemInfoJson();
     virtual std::string GetChassisOtaInfo() { return "{}"; }

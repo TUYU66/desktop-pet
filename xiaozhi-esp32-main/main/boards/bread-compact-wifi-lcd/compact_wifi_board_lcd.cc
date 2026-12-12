@@ -191,6 +191,7 @@ public:
     bool UsesBatteryProtectionFlag() const override { return true; }
     void OnBluetoothSpeechResult(unsigned int id, bool played) override { Stm32Link::GetInstance().OnBluetoothSpeechResult(id, played); }
     int GetBluetoothControlState() const override { return Stm32Link::GetInstance().GetBluetoothControlState(); }
+    std::string GetBluetoothMovementJson() const override { return Stm32Link::GetInstance().GetBluetoothMovementJson(); }
     std::string GetChassisOtaInfo() override { return Stm32Link::GetInstance().GetOtaStateJson(); }
     void StartChassisAutoUpgrade(const std::string& url, const std::string& metadata) override {
         Stm32Link::GetInstance().StartOta("auto-" + std::to_string(esp_timer_get_time()), url, metadata);

@@ -1,5 +1,6 @@
 """保存好的提醒直接TTS，不经过聊天模型、不伪造用户消息或长期记忆。"""
 import asyncio
+import json
 import time
 import uuid
 from aiohttp import web
@@ -14,6 +15,8 @@ class ReminderHandler:
         self.ws_server=ws_server
         self.attempts={}
         self.batch_attempts={}
+        self.resolved_attempts=set()
+        self.playback_events={}
 
     def _make_room(self):
         """Only evict completed attempts proven not to have sent any audio."""
@@ -30,6 +33,7 @@ class ReminderHandler:
                 del self.attempts[key]
                 self.batch_attempts = {member: parent for member, parent in self.batch_attempts.items()
                                        if parent != key}
+                self.resolved_attempts.intersection_update(self.attempts.keys() | self.batch_attempts.keys())
                 return True
         return False
 
@@ -50,6 +54,36 @@ class ReminderHandler:
     @staticmethod
     def authorized(request):
         return service_authorized(request, 'XIAOZHI_REMINDER_SERVICE_KEY')
+
+    async def handle_resolved(self, request):
+        if not self.authorized(request):
+            return web.json_response({"code": 401, "msg": "提醒服务认证失败"}, status=401)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError()
+            device, reminder, attempt, action = (body.get(k) for k in ("deviceId", "reminderId", "attemptId", "action"))
+            if (not all(isinstance(v, str) and v.strip() for v in (device, reminder, attempt, action))
+                    or len(device) > 64 or action not in ("confirm", "snooze", "cancel")):
+                raise ValueError()
+            uuid.UUID(reminder)
+            uuid.UUID(attempt)
+        except (ValueError, TypeError):
+            return web.json_response({"code": 400, "msg": "提醒结果参数无效"}, status=400)
+
+        entry = self.attempts.get(self.batch_attempts.get(attempt, attempt))
+        if entry:
+            _, (target, _, items), _ = entry
+            if device == target and any(a == attempt and r == reminder for a, _, r, _ in items):
+                self.resolved_attempts.add(attempt)
+                event = self.playback_events.get(attempt)
+                if event:
+                    event.set()
+        conn = self.ws_server.device_handlers.get(device) if self.ws_server else None
+        music = getattr(conn, "reminder_music", None)
+        if music:
+            music.resolve(reminder, attempt, action)
+        return web.json_response({"code": 0})
 
     async def handle_announce(self,request):
         if not self.authorized(request):
@@ -73,6 +107,7 @@ class ReminderHandler:
         now=time.monotonic()
         self.attempts={k:v for k,v in self.attempts.items() if not v[2].done() or now-v[0]<86400}
         self.batch_attempts={k:v for k,v in self.batch_attempts.items() if v in self.attempts}
+        self.resolved_attempts.intersection_update(self.attempts.keys() | self.batch_attempts.keys())
         previous=self.attempts.get(attempt)
         payload=(device,batch,tuple((i['attemptId'],i['text'],i['reminderId'],i['deliveryNumber']) for i in items))
         if previous:
@@ -143,10 +178,12 @@ class ReminderHandler:
         audio_started=False
         prepared={}
         async def active(item):
+            if item["attemptId"] in self.resolved_attempts: return False
             if not item['reminderId']: return True
             from core.reminders import client as reminder_client
             snapshot=await asyncio.wait_for(reminder_client.state(device),3)
-            return any(r['id']==item['reminderId'] and r.get('attemptId')==item['attemptId']
+            return item["attemptId"] not in self.resolved_attempts and any(
+                       r['id']==item['reminderId'] and r.get('attemptId')==item['attemptId']
                        and (r['status']=='dispatching' or r['status']=='awaiting_confirmation'
                             and r.get('ackDeadline',0)>snapshot['serverNow']) for r in snapshot['items'])
         def current():
@@ -187,18 +224,34 @@ class ReminderHandler:
             if not current() or not complete: return 'unknown'
             return 'sent'
         async def watched_item(item,index):
-            playing=asyncio.create_task(play_item(item,index))
-            try:
-                while not playing.done():
-                    done,_=await asyncio.wait({playing},timeout=0.5)
-                    if done: break
+            attempt = item['attemptId']
+            if attempt in self.resolved_attempts:
+                return 'retry'
+            resolved = self.playback_events[attempt] = asyncio.Event()
+
+            async def poll_until_inactive():
+                while current():
+                    await asyncio.sleep(0.5)
                     if not current() or not await active(item):
-                        playing.cancel(); await asyncio.gather(playing,return_exceptions=True)
-                        return 'unknown' if audio_started else 'retry'
-                return await playing
+                        return
+
+            playing=asyncio.create_task(play_item(item,index))
+            polling = asyncio.create_task(poll_until_inactive())
+            notified = asyncio.create_task(resolved.wait())
+            tasks = (playing, polling, notified)
+            try:
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                if playing in done:
+                    return playing.result()
+                if polling in done:
+                    polling.result()
+                return 'unknown' if audio_started else 'retry'
             finally:
-                if not playing.done(): playing.cancel()
-                await asyncio.gather(playing,return_exceptions=True)
+                self.playback_events.pop(attempt, None)
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks,return_exceptions=True)
         async def play():
             nonlocal audio_started,music_started,current_item
             conn.sentence_id=stream
@@ -217,6 +270,7 @@ class ReminderHandler:
                 if outcomes[item['attemptId']]=='unknown': break
             # Each member has its own delivery receipt and confirmation deadline.
             members=retained+[(i['reminderId'],i['attemptId']) for i in items if i['reminderId'] and outcomes[i['attemptId']]=='sent']
+            members=[member for member in members if member[1] not in self.resolved_attempts]
             spoken=[dict(id=i['reminderId'],title=i['text']) for i in items if i['reminderId'] and outcomes[i['attemptId']]=='sent']
             if spoken and current():
                 from core.reminders.reply import remember
@@ -227,7 +281,7 @@ class ReminderHandler:
                 conn.reminder_music=music
                 music.task=asyncio.create_task(music.run())
                 music_started=True
-            else:
+            elif not (current_item and outcomes[current_item['attemptId']] == 'unknown'):
                 await sendAudioMessage(conn,SentenceType.LAST,[],None,stream)
         try:
             await asyncio.wait_for(play(),110)
@@ -246,9 +300,15 @@ class ReminderHandler:
                         # 失败时停止排队音频，恢复待命，避免忙碌状态永久卡住。
                         controller=getattr(conn,"audio_rate_controller",None)
                         if controller: controller.reset()
-                        await asyncio.wait_for(conn.websocket.send('{"type":"tts","state":"stop"}'),2)
-                        await asyncio.wait_for(enter_standby(conn),2)
-                except Exception: pass
+                        await asyncio.wait_for(conn.websocket.send(json.dumps({
+                            "type": "tts", "state": "stop", "session_id": session,
+                            "stream_id": stream, "aborted": True, "listen_after": False,
+                        })), 2)
+                        conn.logger.bind(tag=__name__).info("已通知设备停止本轮提醒音频: {}", stream)
+                        if unchanged() and conn.sentence_id == stream:
+                            await asyncio.wait_for(enter_standby(conn),2)
+                except Exception as exc:
+                    conn.logger.bind(tag=__name__).warning("提醒停止未确认: {}", type(exc).__name__)
             if not music_started: conn.chat_lock.release()
             if getattr(conn,'reminder_delivery_task',None) is delivery_task:
                 conn.reminder_delivery_task=None

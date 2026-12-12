@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock, patch
 
 from core.reminders.batch import handle, split_requests
-from core.reminders.conversation import respond
+from core.reminders.conversation import respond, scoped_request
 from core.reminders.parser import parse_time, title_from, ZONE
 
 
@@ -131,6 +131,11 @@ class BatchCreationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('喝水', await respond(self.conn, '今天日程'))
         self.commands.assert_not_awaited()
         self.commands.side_effect = lambda device, body: dict(id=body['id']) if body['action'].startswith('plan_') else dict(item, status='cancelled', version=3)
+        self.assertTrue(scoped_request(self.conn, '暂停散步周期'))
+        self.assertFalse(scoped_request(self.conn, '能不能暂停散步周期'))
+        self.assertIsNone(await respond(self.conn, '能不能暂停散步周期'))
+        self.assertIn('没有找到', await respond(self.conn, '暂停跑步周期'))
+        self.commands.assert_not_awaited()
         self.assertIn('后面的提醒先暂停', await respond(self.conn, '暂停散步周期'))
         self.assertIn('不提醒了', await respond(self.conn, '取消喝水提醒'))
         self.assertEqual(['plan_pause', 'cancel'], [x['action'] for x in self.bodies()])
@@ -206,10 +211,10 @@ class BatchCreationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_more_than_five_entries_is_rejected_without_writes(self):
         text = '，'.join(f'明天{14+i}点提醒我事项{i}' for i in range(6))
-        self.assertIn('最多设置5条', await respond(self.conn, text))
+        self.assertIn('设5条', await respond(self.conn, text))
         self.commands.assert_not_awaited()
 
     async def test_ambiguous_clause_boundary_does_not_store_compound_title(self):
         answer = await respond(self.conn, '明天16点提醒我吃药以及去医院提醒我带证件')
-        self.assertIn('分别发送', answer)
+        self.assertIn('分开告诉我', answer)
         self.commands.assert_not_awaited()

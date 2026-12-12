@@ -7,12 +7,8 @@ from .models import RetrievalIntent
 from .retriever import read_snapshot, retrieve
 
 
-_HISTORICAL_QUERY = re.compile(
-    r"曾经|以前|之前|过去|原来|当时|以往|从前|最早|改过|变过|取消过|完成过"
-)
-_QUERY_PREFIX = re.compile(
-    r"^(?:曾经|以前|之前|过去|原来|当时|以往|从前|最早|聊聊|说说|去过|去(?!年))+(?=.)"
-)
+_HISTORICAL_QUERY = re.compile(r"曾经|以前|之前|过去|原来|当时|以往|从前|最早|改过|变过|取消过|完成过")
+_QUERY_PREFIX = re.compile(r"^(?:曾经|以前|之前|过去|原来|当时|以往|从前|最早|聊聊|说说|去过|去(?!年))+(?=.)")
 
 
 def query_keywords(query):
@@ -26,9 +22,7 @@ def query_keywords(query):
         r"|[我你他她它的了呢吗啊呀有是都在几只个这那，。？！、《》“”「」,!?：:\s]+",
         query or "",
     )
-    return tuple(
-        dict.fromkeys(_QUERY_PREFIX.sub("", part.strip()) for part in chunks if part.strip())
-    )[:16]
+    return tuple(dict.fromkeys(_QUERY_PREFIX.sub("", part.strip()) for part in chunks if part.strip()))[:16]
 
 
 async def recall(store, role_id, query, list_all=False):

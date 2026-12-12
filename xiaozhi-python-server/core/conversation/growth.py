@@ -6,6 +6,8 @@ from datetime import date, datetime, timedelta, timezone
 import logging
 from pathlib import Path
 import sqlite3
+import time
+from uuid import uuid4
 
 
 DAILY_LIMIT = 25
@@ -21,6 +23,11 @@ ROUND_DAILY_LIMIT = 5
 SONG_DAILY_LIMIT = 1
 STUDY_DAILY_LIMIT = 1
 REMINDER_AWARD = 1
+BLUETOOTH_GROUP_MS = 60_000
+BLUETOOTH_DAILY_LIMIT = 5
+# ESP32 sends its heartbeat every five seconds.
+BLUETOOTH_HEARTBEAT_GAP_MS = 12_000
+BLUETOOTH_LIVE_SAMPLE_AGE_MS = 3_500
 
 
 DATABASE = Path(__file__).resolve().parents[2] / "data" / "growth.sqlite3"
@@ -68,12 +75,20 @@ def _connect(path):
     db.execute("""CREATE VIEW IF NOT EXISTS growth_ledger AS
         SELECT * FROM all_growth_events UNION ALL
         SELECT 'reminder:' || day, day, completed, award, reason, rowid AS seq FROM reminder_awards""")
+    db.execute("""CREATE TABLE IF NOT EXISTS bluetooth_movement (
+        id TEXT PRIMARY KEY, day TEXT NOT NULL, completed TEXT NOT NULL,
+        elapsed_ms INTEGER NOT NULL, award INTEGER NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS bluetooth_movement_day ON bluetooth_movement(day)")
+    db.execute("""CREATE VIEW IF NOT EXISTS scored_growth_events AS
+        SELECT * FROM growth_ledger UNION ALL
+        SELECT 'bluetooth:' || id, day, completed, award, '蓝牙控制移动满 1 分钟', rowid
+        FROM bluetooth_movement""")
     return db
 
 
 def available_points(db, day):
     total, today = db.execute("""SELECT COALESCE(SUM(award),0),
-        COALESCE(SUM(CASE WHEN day=? THEN award END),0) FROM growth_ledger""", (day,)).fetchone()
+        COALESCE(SUM(CASE WHEN day=? THEN award END),0) FROM scored_growth_events""", (day,)).fetchone()
     return max(0, min(DAILY_LIMIT - today, MAX_POINTS - total))
 
 
@@ -137,6 +152,89 @@ def record_reminder_awards(events, path=DATABASE):
                 day, moment.isoformat(), min(REMINDER_AWARD, available_points(db, day)), "及时确认当日首次日程提醒"))
 
 
+def bluetooth_elapsed(db, day):
+    elapsed, = db.execute(
+        "SELECT COALESCE(SUM(elapsed_ms),0) FROM bluetooth_movement WHERE day=?",
+        (day,),
+    ).fetchone()
+    return elapsed
+
+
+def record_bluetooth_movement(sample_id, movement_ms, moment, path=DATABASE):
+    day = moment.astimezone(LOCAL_TIME).date().isoformat()
+    with closing(_connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        before = bluetooth_elapsed(db, day)
+        elapsed = min(movement_ms, BLUETOOTH_DAILY_LIMIT * BLUETOOTH_GROUP_MS - before)
+        if elapsed <= 0:
+            return
+        completed = (before + elapsed) // BLUETOOTH_GROUP_MS - before // BLUETOOTH_GROUP_MS
+        db.execute(
+            "INSERT OR IGNORE INTO bluetooth_movement VALUES (?,?,?,?,?)",
+            (sample_id, day, moment.isoformat(), elapsed, min(completed, available_points(db, day))),
+        )
+
+
+async def accept_bluetooth_movement(conn, report, *, active=None):
+    devices = getattr(getattr(conn, "server", None), "device_handlers", {})
+    if devices.get(getattr(conn, "device_id", None)) is not conn:
+        return
+    try:
+        await observe_bluetooth_movement(conn, report, active=active)
+    except (sqlite3.Error, OSError) as error:
+        conn.logger.warning(f"蓝牙移动亲密度暂未结算: {error}")
+
+
+async def observe_bluetooth_movement(conn, report, *, active=None):
+    """Count measured movement deltas while heartbeats remain continuous."""
+    sampled_at = time.monotonic_ns() // 1_000_000
+    last_heartbeat = getattr(conn, "bluetooth_growth_heartbeat_ms", None)
+    if active is None:
+        conn.bluetooth_growth_heartbeat_ms = sampled_at
+    else:
+        conn.bluetooth_growth_active = active
+    if last_heartbeat is None or sampled_at - last_heartbeat > BLUETOOTH_HEARTBEAT_GAP_MS:
+        conn.bluetooth_growth_sample = None
+        if active is not None:
+            return
+    if report is None:
+        # The UART measurement can be missing while the WebSocket stays online.
+        return
+    counters = (report.get("uptimeMs"), report.get("movementMs")) if isinstance(report, dict) else ()
+    if not counters or any(type(value) is not int or not 0 <= value <= 0xFFFFFFFF for value in counters):
+        conn.bluetooth_growth_sample = None
+        return
+    uptime, movement = counters
+    moment = datetime.now(LOCAL_TIME)
+    previous = getattr(conn, "bluetooth_growth_sample", None)
+    if previous is None:
+        conn.bluetooth_growth_sample = (uptime, movement, sampled_at, moment.date(), uuid4().hex)
+        return
+    prev_uptime, prev_movement, prev_sampled_at, prev_day, epoch = previous
+    elapsed, moved = uptime - prev_uptime, movement - prev_movement
+    if -BLUETOOTH_HEARTBEAT_GAP_MS <= elapsed <= 0:
+        # An old report cannot move the baseline backward. After a reboot,
+        # the wall/uptime delta check below establishes a new baseline.
+        return
+    if elapsed > 0 and moved > elapsed:
+        conn.bluetooth_growth_sample = None
+        return
+    received_elapsed = sampled_at - prev_sampled_at
+    # Telemetry can arrive much later than the last sample despite regular
+    # heartbeats. Validate the uptime delta and use the measured movement only.
+    continuous = (
+        elapsed > 0
+        and received_elapsed > 0
+        and abs(elapsed - received_elapsed) <= 2_000
+        and moved >= 0
+    )
+    if not continuous:
+        epoch = uuid4().hex
+    elif moved and prev_day == moment.date():
+        await asyncio.to_thread(record_bluetooth_movement, f"{epoch}:{uptime}", moved, moment)
+    conn.bluetooth_growth_sample = (uptime, movement, sampled_at, moment.date(), epoch)
+
+
 def _reminder_awards_since(path):
     with closing(_connect(path)) as db:
         last, = db.execute("SELECT MAX(day) FROM reminder_awards").fetchone()
@@ -187,17 +285,53 @@ def task_progress(done, limit, detail=None):
     }
 
 
+def bluetooth_task_progress(movement):
+    completed, remainder = divmod(movement, BLUETOOTH_GROUP_MS)
+    return task_progress(completed, BLUETOOTH_DAILY_LIMIT,
+                         f"本组 {remainder // 1000} / {BLUETOOTH_GROUP_MS // 1000} 秒")
+
+
+def bluetooth_movement_progress(now=None, path=DATABASE):
+    day = (now or datetime.now(LOCAL_TIME)).astimezone(LOCAL_TIME).date().isoformat()
+    with closing(_connect(path)) as db:
+        movement = bluetooth_elapsed(db, day)
+    progress, quota = bluetooth_task_progress(movement)
+    return {"day": day, "completed": movement // BLUETOOTH_GROUP_MS, "progress": progress, "quota": quota}
+
+
+def bluetooth_movement_waiting(conn):
+    if conn is None or not getattr(conn, "bluetooth_growth_active", False):
+        return False
+    sample = getattr(conn, "bluetooth_growth_sample", None)
+    return sample is None or time.monotonic_ns() // 1_000_000 - sample[2] > BLUETOOTH_LIVE_SAMPLE_AGE_MS
+
+
+def _stage_index(points):
+    return max(i for i, stage in enumerate(STAGES) if points >= stage["start"])
+
+
+def _total_points(db):
+    points, = db.execute("SELECT COALESCE(SUM(award),0) FROM scored_growth_events").fetchone()
+    return points
+
+
+def stage_index(path=DATABASE):
+    with closing(_connect(path)) as db:
+        return _stage_index(_total_points(db))
+
+
 def snapshot(now=None, path=DATABASE):
     day = (now or datetime.now(LOCAL_TIME)).astimezone(LOCAL_TIME).date().isoformat()
     with closing(_connect(path)) as db, db:
         db.execute("BEGIN")
-        points, = db.execute("SELECT COALESCE(SUM(award),0) FROM growth_ledger").fetchone()
-        today, = db.execute("SELECT COALESCE(SUM(award),0) FROM growth_ledger WHERE day=?", (day,)).fetchone()
+        points = _total_points(db)
+        today, = db.execute("SELECT COALESCE(SUM(award),0) FROM scored_growth_events WHERE day=?", (day,)).fetchone()
         songs, = db.execute("SELECT COUNT(*) FROM music_listens WHERE day=?", (day,)).fetchone()
         rounds, = db.execute("SELECT COUNT(*) FROM turns WHERE day=?", (day,)).fetchone()
         studies = qualifying_studies(db, day)
+        movement = bluetooth_elapsed(db, day)
         reminder_confirmed = db.execute("SELECT award FROM reminder_awards WHERE day=?", (day,)).fetchone()
-        records = db.execute("""SELECT id, completed, reason, award FROM growth_ledger WHERE award>0
+        records = db.execute("""SELECT id, completed, reason, award FROM scored_growth_events WHERE award>0
             ORDER BY completed DESC, seq DESC LIMIT 10""").fetchall()
     tasks = [
         ("首次对话", f"每天首次完成一轮对话，加 {FIRST_AWARD} 点", "已完成" if rounds else "待完成"),
@@ -209,10 +343,11 @@ def snapshot(now=None, path=DATABASE):
          *task_progress(studies, STUDY_DAILY_LIMIT)),
         ("确认日程提醒", f"每天第一次日程响铃，首轮 45 秒内确认加 {REMINDER_AWARD} 点",
          "已加分" if reminder_confirmed and reminder_confirmed[0] else "已确认" if reminder_confirmed else "今日未加分"),
-        ("蓝牙控制移动", "累计移动每满 1 分钟加 1 点", "待接入"),
+        ("蓝牙控制移动", f"累计有效移动每满 1 分钟加 1 点，每天最多 {BLUETOOTH_DAILY_LIMIT} 次",
+         *bluetooth_task_progress(movement)),
     ]
     return {"maxPoints": MAX_POINTS, "dailyLimit": DAILY_LIMIT, "stages": STAGES,
-            "stageIndex": max(i for i, stage in enumerate(STAGES) if points >= stage["start"]), "tasks": tasks,
+            "stageIndex": _stage_index(points), "tasks": tasks,
             "points": points, "todayPoints": today, "rounds": rounds, "studies": studies, "songs": songs,
             "records": [dict(id=i, time=t, reason=r.replace("学习陪伴", "专注陪伴", 1) if r.startswith("学习陪伴") else r, points=a)
                         for i, t, r, a in records]}

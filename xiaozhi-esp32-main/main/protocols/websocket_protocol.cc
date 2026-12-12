@@ -141,8 +141,30 @@ void WebsocketProtocol::MaintainConnection(bool allow_reconnect) {
         ESP_LOGW(TAG, "Server heartbeat expired; close stale session");
         CloseAudioChannel();
     } else if (IsAudioChannelOpened() && (standby_supported_.load() || service_status_supported_.load())) {
-        SendText(R"({"type":"ping"})");
+        const auto movement = Board::GetInstance().GetBluetoothMovementJson();
+        if (movement.empty()) SendText(R"({"type":"ping"})");
+        else SendText("{\"type\":\"ping\",\"bluetoothMovement\":" + movement + "}");
     }
+}
+
+void WebsocketProtocol::ReportBluetoothMovement() {
+    if (!bluetooth_movement_live_supported_.load() || !IsAudioChannelOpened()) return;
+    const auto generation = ready_generation_.load();
+    if (generation != bluetooth_movement_generation_) {
+        bluetooth_movement_generation_ = generation;
+        bluetooth_movement_final_reports_ = 0;
+    }
+
+    auto& board = Board::GetInstance();
+    const auto mode = board.GetBluetoothControlState();
+    if (mode == 1) bluetooth_movement_final_reports_ = 2;
+    if (mode < 0 || bluetooth_movement_final_reports_ == 0) return;
+    const auto movement = board.GetBluetoothMovementJson();
+    const std::string message = std::string("{\"type\":\"bluetooth_movement\",\"active\":") +
+        (mode == 1 ? "true" : "false") + ",\"bluetoothMovement\":" + (movement.empty() ? "null" : movement) + "}";
+    // The second report allows the next UART sample to capture movement
+    // between the preceding sample and the moment the mode was switched off.
+    if (SendText(message) && mode == 0 && !movement.empty()) --bluetooth_movement_final_reports_;
 }
 
 bool WebsocketProtocol::OpenAudioChannel() {
@@ -162,6 +184,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
     xEventGroupClearBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT);
     standby_supported_ = false;
     service_status_supported_ = false;
+    bluetooth_movement_live_supported_ = false;
     Settings settings("websocket", false);
     std::string url = settings.GetString("url");
     std::string token = settings.GetString("token");
@@ -306,6 +329,7 @@ std::string WebsocketProtocol::GetHelloMessage() {
     cJSON_AddStringToObject(root, "type", "hello");
     cJSON_AddNumberToObject(root, "version", version_);
     cJSON* features = cJSON_CreateObject();
+    cJSON_AddBoolToObject(features, "bluetooth_movement_live", true);
 #if CONFIG_USE_DEVICE_AEC
     cJSON_AddBoolToObject(features, "voice_barge_in",
         Application::GetInstance().GetAecMode() == kAecOnDeviceSide);
@@ -317,6 +341,9 @@ std::string WebsocketProtocol::GetHelloMessage() {
 #endif
     cJSON_AddBoolToObject(features, "asr_status", true);
     cJSON_AddBoolToObject(features, "service_status", true);
+#ifdef CONFIG_USE_ROBO_EYES
+    cJSON_AddBoolToObject(features, "pet_display", true);
+#endif
     cJSON_AddBoolToObject(features, "ota_progress", true);
     cJSON_AddBoolToObject(features, "mcp", true);
 #ifdef CONFIG_USE_DYNAMIC_WAKE_WORD
@@ -347,6 +374,7 @@ void WebsocketProtocol::ParseServerHello(const cJSON* root, uint32_t generation)
     auto features = cJSON_GetObjectItem(root, "features");
     standby_supported_ = cJSON_IsTrue(cJSON_GetObjectItem(features, "standby_connection"));
     service_status_supported_ = cJSON_IsTrue(cJSON_GetObjectItem(features, "service_status"));
+    bluetooth_movement_live_supported_ = cJSON_IsTrue(cJSON_GetObjectItem(features, "bluetooth_movement_live"));
     auto transport = cJSON_GetObjectItem(root, "transport");
     if (!cJSON_IsString(transport) || strcmp(transport->valuestring, "websocket") != 0) {
         ESP_LOGE(TAG, "Unsupported or missing transport");

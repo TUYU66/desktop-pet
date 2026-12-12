@@ -38,6 +38,23 @@ class MusicWait:
         self.members=list(dict.fromkeys(members or [(reminder_id,attempt)]))
         self.interrupted=False; self.task=None
         self.released=False
+        self.confirmed = False
+        self.ended_without_confirmation = False
+        self.changed = asyncio.Event()
+        self.state_task = None
+
+    def resolve(self, reminder_id, attempt, action):
+        member = (reminder_id, attempt)
+        if member not in self.members:
+            return
+        self.members.remove(member)
+        if action == "confirm":
+            self.confirmed = True
+        else:
+            self.ended_without_confirmation = True
+        self.changed.set()
+        if not self.members and self.state_task:
+            self.state_task.cancel()
 
     async def play_track(self, track_id, volume):
         """Stream one selected track, repeat only inside this reminder's lease."""
@@ -83,8 +100,6 @@ class MusicWait:
         conn=self.conn
         started=time.monotonic()
         player=None
-        confirmed=False
-        ended_without_confirmation=False
         try:
             packets=[]
             volume=None
@@ -113,46 +128,60 @@ class MusicWait:
                 await play()
             # Server deadlines normally end this sooner. Even a stale snapshot
             # must not keep the reminder melody alive beyond the response grace.
-            while time.monotonic()-started<55 and not conn.stop_event.is_set() and not conn.client_abort:
-                snapshot=await reminder_client.state(self.device)
+            while self.members and time.monotonic()-started<55 and not conn.stop_event.is_set() and not conn.client_abort:
+                self.changed.clear()
+                self.state_task = asyncio.create_task(reminder_client.state(self.device))
+                try:
+                    snapshot = await self.state_task
+                finally:
+                    self.state_task = None
                 indexed={x['id']:x for x in snapshot['items']}
                 pending=[]; dispatching=False
                 for reminder_id,attempt in self.members:
                     item=indexed.get(reminder_id)
                     if not item:
-                        ended_without_confirmation=True; continue
+                        self.ended_without_confirmation=True; continue
                     if item['status']=='completed':
-                        confirmed=True; continue
+                        self.confirmed=True; continue
                     if item.get('attemptId')!=attempt:
-                        ended_without_confirmation=True; continue
+                        self.ended_without_confirmation=True; continue
                     if item['status']=='dispatching' and time.monotonic()-started<10:
                         pending.append((reminder_id,attempt)); dispatching=True
                     elif item['status']=='awaiting_confirmation' and item.get('ackDeadline',0)>snapshot['serverNow']:
                         pending.append((reminder_id,attempt))
                     else:
-                        ended_without_confirmation=True
+                        self.ended_without_confirmation=True
                 self.members=pending
                 if not pending: break
                 if dispatching:
-                    await asyncio.sleep(0.2); continue
+                    try:
+                        await asyncio.wait_for(self.changed.wait(), 0.2)
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
                 requested_volume=snapshot.get('musicVolume',30)
                 if requested_volume!=volume:
                     packets=await asyncio.to_thread(melody_packets,requested_volume)
                     volume=requested_volume
+                if not self.members:
+                    break
                 if player is None:
                     from core.handle.sendAudioHandle import send_tts_message
                     from core.device.face import send_face
                     await send_tts_message(conn,'reminder_wait',media='reminder',stream_id=self.attempt)
-                    if conn.client_abort or conn.stop_event.is_set() or conn.sentence_id!=self.attempt: break
+                    if not self.members or conn.client_abort or conn.stop_event.is_set() or conn.sentence_id!=self.attempt: break
                     await send_face(conn,'singing')
-                    if conn.client_abort or conn.stop_event.is_set() or conn.sentence_id!=self.attempt: break
+                    if not self.members or conn.client_abort or conn.stop_event.is_set() or conn.sentence_id!=self.attempt: break
                     flow=getattr(conn,'audio_flow_control',{})
                     if flow.get('sentence_id')==self.attempt:
                         flow['expected_gap']='reminder_music_start'
                     player=asyncio.create_task(selected_play(snapshot.get('musicTrackId')))
                 if player.done():
                     player.result(); break
-                await asyncio.sleep(0.5)
+                try:
+                    await asyncio.wait_for(self.changed.wait(), 0.5)
+                except asyncio.TimeoutError:
+                    pass
         except asyncio.CancelledError:
             pass
         except Exception as exc:
@@ -165,21 +194,27 @@ class MusicWait:
                 controller=getattr(conn,'audio_rate_controller',None)
                 if controller: controller.reset()
                 conn.client_is_speaking=False
+                generation = getattr(conn, "input_generation", 0)
                 try:
-                    handoff=(getattr(self,'handoff_generation',None)==getattr(conn,'input_generation',0)
+                    handoff=(getattr(self,'handoff_generation',None)==generation
                              and not conn.client_abort and not conversation_awake(conn))
                     message={'type':'tts','state':'stop','session_id':conn.session_id,'stream_id':self.attempt}
                     if handoff: message['listen_after']=False
-                    await asyncio.wait_for(conn.websocket.send(json.dumps(message)),2)
-                    if handoff:
-                        conn.standby=True
-                        conn.return_to_standby=True
                     if not self.interrupted:
-                        await asyncio.wait_for(enter_standby(conn),2)
-                        if confirmed and not ended_without_confirmation and not self.members:
-                            from core.device.face import send_face
-                            await send_face(conn,'reminder_ack')
-                except Exception: pass
+                        message.update(aborted=True, listen_after=False)
+                    await asyncio.wait_for(conn.websocket.send(json.dumps(message)),2)
+                    if conn.sentence_id == self.attempt and getattr(conn, "input_generation", 0) == generation:
+                        if handoff:
+                            conn.standby=True
+                            conn.return_to_standby=True
+                        if not self.interrupted:
+                            conn.logger.bind(tag=__name__).info("已通知设备停止本轮提醒音频: {}", self.attempt)
+                            await asyncio.wait_for(enter_standby(conn),2)
+                            if self.confirmed and not self.ended_without_confirmation and not self.members:
+                                from core.device.face import send_face
+                                await send_face(conn,'reminder_ack')
+                except Exception as exc:
+                    conn.logger.bind(tag=__name__).warning("提醒停止未确认: {}", type(exc).__name__)
             self.release()
             if getattr(conn,'reminder_music',None) is self: conn.reminder_music=None
 

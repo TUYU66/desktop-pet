@@ -123,21 +123,29 @@ void Stm32Link::ProcessLine(const char* line) {
         MarkFrame();boot_recovery_state_=static_cast<int>(fields[1]);boot_recovery_tick_=now;
         status_valid_=false;
         std::lock_guard<std::mutex> lock(motion_mutex_);posture_seen_=false;motion_seen_=false;
+        bluetooth_movement_seen_ = false;
         return;
     }
     if (strncmp(line, "POSE,", 5) == 0) {
         int64_t fields[5]{};
-        if (!ParseFields(line + 5, fields, 5) || fields[0] != 1 || fields[1] < 0 ||
+        if (!ParseFields(line + 5, fields, 5) || fields[0] != 1 || fields[1] < 0 || fields[1] > UINT32_MAX ||
             fields[2] < 0 || fields[2] > 5 || fields[3] < 0 || fields[3] > 1 ||
             fields[4] < 0 || fields[4] > 1 ||
             ((fields[2] == 1 || fields[2] == 3 || fields[2] == 4) && fields[3] != 0) ||
             (fields[2] == 2 && fields[3] != 1)) return;
         MarkFrame();
-        std::lock_guard<std::mutex> lock(motion_mutex_);
-        posture_state_ = static_cast<int>(fields[2]);
+        bool restarted;
+        {
+            std::lock_guard<std::mutex> lock(motion_mutex_);
+            const auto uptime = static_cast<uint32_t>(fields[1]);
+            restarted = posture_seen_ && uptime < posture_uptime_ms_;
+            posture_uptime_ms_ = uptime;
+            posture_state_ = static_cast<int>(fields[2]);
+            posture_tick_ = now;
+            posture_seen_ = true;
+        }
+        if (restarted) ClearAppBluetoothRequest();
         boot_recovery_state_=-1;
-        posture_tick_ = now;
-        posture_seen_ = true;
         bluetooth_mode_.store(static_cast<int>(fields[4]));
         bluetooth_tick_.store(now);
         return;
@@ -145,8 +153,8 @@ void Stm32Link::ProcessLine(const char* line) {
     unsigned int turn_sequence = 0;
     char extra = 0;
     if (strcmp(line, "BT_REVOKED,0") == 0) {
-        MarkFrame(); app_bluetooth_id_.store(0);
-        CancelBluetoothAnnouncement();
+        MarkFrame();
+        ClearAppBluetoothRequest();
         return;
     }
     int64_t app_fields[2]{};
@@ -154,15 +162,20 @@ void Stm32Link::ProcessLine(const char* line) {
         app_fields[0] >= 1 && app_fields[0] <= 65535 && app_fields[1] >= 0 && app_fields[1] <= 1) {
         MarkFrame();
         const auto identifier = static_cast<unsigned int>(app_fields[0]);
-        if (app_bluetooth_id_.load() == identifier) return;
-        app_bluetooth_id_.store(identifier); app_bluetooth_target_.store(app_fields[1] != 0);
-        CancelBluetoothAnnouncement();
-        AppBluetoothRequest request{identifier, app_fields[1] != 0};
-        if (app_bluetooth_queue_) xQueueOverwrite(app_bluetooth_queue_, &request);
-        else {
-            char failed[40]; snprintf(failed, sizeof(failed), "APP_RESULT,%u,0", identifier);
-            WriteFrame(failed); // RX foreground already owns uart_mutex_.
+        if (app_bluetooth_id_.load() == identifier) {
+            const auto cached = app_bluetooth_result_.load();
+            if ((cached >> 1) == identifier && app_bluetooth_target_.load() == (app_fields[1] != 0))
+                WriteAppBluetoothResult(identifier, (cached & 1) != 0);
+            return;
         }
+        if (app_bluetooth_queue_ && !ota_running_.load()) {
+            app_bluetooth_result_.store(0);
+            app_bluetooth_pending_id_.store(identifier);
+            app_bluetooth_id_.store(identifier); app_bluetooth_target_.store(app_fields[1] != 0);
+            CancelBluetoothAnnouncement();
+            AppBluetoothRequest request{identifier, app_fields[1] != 0};
+            xQueueOverwrite(app_bluetooth_queue_, &request);
+        } else WriteAppBluetoothResult(identifier, false); // RX foreground already owns uart_mutex_.
         return;
     }
     unsigned int unknown_sequence = 0;
@@ -334,6 +347,18 @@ void Stm32Link::ProcessLine(const char* line) {
         }
         return;
     }
+    if (strncmp(line, "DIAG,BTMOVE,", 12) == 0) {
+        int64_t fields[3]{};
+        if (!ParseFields(line + 12, fields, 3) || fields[0] != 1 ||
+            fields[1] < 0 || fields[1] > UINT32_MAX || fields[2] < 0 || fields[2] > UINT32_MAX) return;
+        MarkFrame();
+        std::lock_guard<std::mutex> lock(motion_mutex_);
+        bluetooth_uptime_ms_ = static_cast<uint32_t>(fields[1]);
+        bluetooth_movement_ms_ = static_cast<uint32_t>(fields[2]);
+        bluetooth_movement_tick_ = now;
+        bluetooth_movement_seen_ = true;
+        return;
+    }
     if (strncmp(line, "DIAG,", 5) == 0) {
         int64_t fields[15]{};
         const bool motion = strncmp(line, "DIAG,M,", 7) == 0;
@@ -406,11 +431,14 @@ void Stm32Link::ProcessLine(const char* line) {
                 fields[5] >= -1000000 && fields[5] <= 1000000 && fields[6] >= 0 && fields[6] <= 1000;
             if (valid && fields[0] == 4) balance_stopped_.store(1);
         } else if (strncmp(line, "DIAG,OTA,", 9) == 0) {
-            valid = ParseFields(line + 9, fields, 1) && fields[0] > 0;
+            valid = ParseFields(line + 9, fields, 1) && fields[0] > 0 && fields[0] <= UINT32_MAX;
             if (valid) {
+                boot_recovery_state_.store(-1);
                 ota_supported_.store(true);
-                installed_ota_version_.store(static_cast<uint32_t>(fields[0]));
+                auto version = static_cast<uint32_t>(fields[0]);
+                installed_ota_version_.store(version);
                 installed_ota_tick_.store(now);
+                ReconcileOtaVersion(version);
             }
         } else if (strncmp(line, "DIAG,FW,", 8) == 0) {
             valid = ParseFields(line + 8, fields, 3) && fields[0] > 0 && fields[1] == 2 && fields[2] >= 0;

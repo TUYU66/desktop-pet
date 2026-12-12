@@ -106,8 +106,7 @@ class ChatSubmissionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(['search', 'reply'], order)
                 self.assertEqual('完整剧情尚未公开。', conn.dialogue.dialogue[-1].content)
 
-    async def test_reminder_decline_routes_the_followup_and_reply_can_search_once(self):
-        import time
+    async def test_search_uses_complete_input_and_reply_can_search_once(self):
         from core.providers.tts.dto.dto import SentenceType
         from plugins_func.functions.web_search import DESCRIPTION, web_search
 
@@ -125,6 +124,7 @@ class ChatSubmissionTests(unittest.IsolatedAsyncioTestCase):
                 ('不用，', question, '无需检索', 'reply_fallback'),
                 ('不用设提醒，', '帮我查一下GTA6彩蛋', '无需检索', 'reply_fallback'),
                 ('不用，', offline, None, None),
+                ('不用设提醒，', '不要帮我查，按你知道的说', None, None),
             ):
                 with self.subTest(mode=mode, prefix=prefix, expected=expected):
                     order = []
@@ -135,7 +135,7 @@ class ChatSubmissionTests(unittest.IsolatedAsyncioTestCase):
                             name=name, arguments=json.dumps(arguments, ensure_ascii=False)))
 
                     def decide(system, payload):
-                        self.assertEqual(new_request, json.loads(payload)['当前输入'])
+                        self.assertEqual(original, json.loads(payload)['当前输入'])
                         return classification
 
                     def reply(session, messages, functions=None):
@@ -178,9 +178,6 @@ class ChatSubmissionTests(unittest.IsolatedAsyncioTestCase):
                                                     handle_llm_function_call=AsyncMock(side_effect=run_tool)),
                         tts=SimpleNamespace(tts_text_queue=queue.Queue(), store_tts_text=Mock()), _schedule_memory_save=Mock())
                     conn.chat = lambda query, depth: engine_module.ConversationEngine._chat(conn, query, depth)
-                    if prefix:
-                        conn.schedule_invitation = {'expires': time.monotonic() + 60,
-                                                    'session': 's', 'device': 'device'}
                     with patch('core.web_search.service.search_evidence', side_effect=lookup) as provider, \
                             patch('core.utils.textUtils.get_emotion', new_callable=AsyncMock):
                         result = await asyncio.to_thread(engine_module.ConversationEngine._chat, conn, original)
@@ -192,7 +189,6 @@ class ChatSubmissionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(int(bool(expected)), provider.await_count)
                     self.assertEqual(int(bool(expected)), conn.llm.response_no_stream.call_count)
                     conn.llm.response_json.assert_not_called()
-                    self.assertIsNone(getattr(conn, 'schedule_invitation', None))
                     self.assertEqual([original], [m.content for m in conn.dialogue.dialogue if m.role == 'user'])
                     spoken = [m.content_detail for m in conn.tts.tts_text_queue.queue if m.sentence_type == SentenceType.MIDDLE]
                     self.assertEqual(['公开资料里有一条玩家说法。'], spoken)
@@ -248,6 +244,53 @@ class ChatSubmissionTests(unittest.IsolatedAsyncioTestCase):
         for body in ([], {"text": None}, {"text": "hi", "sessionId": 42}, {"text": " "}):
             response = await self.api.handle_send(SimpleNamespace(remote='127.0.0.1', headers={'Service-Key':'xiaozhi-device'}, json=AsyncMock(return_value=body)))
             self.assertEqual(response.status, 400)
+
+    async def test_web_topic_selection_queues_an_opening_without_a_user_message(self):
+        from core.conversation.workspace_mode import WorkspaceMode
+        from core.transport.http_server import SimpleHttpServer
+
+        conn = self.connection()
+        conn.server = self.api.ws_server
+        conn.server.device_handlers['device'] = conn
+        conn.tts = SimpleNamespace(tts_text_queue=queue.Queue())
+        conn.features = {'standby_connection': True}
+        conn.dialogue = Dialogue()
+        conn.websocket = SimpleNamespace(send=AsyncMock())
+        conn.report_enabled = conn.report_asr_enable = True
+        conn.chat_history_conf = 1
+        conn.report_queue = queue.Queue()
+        with TemporaryDirectory() as directory:
+            workspace = conn.server.workspace_mode = WorkspaceMode(conn.server.device_handlers, Path(directory) / 'mode.json')
+            http = SimpleNamespace(ws_server=conn.server)
+            pref = await SimpleHttpServer.chat_topic(http, self.request({'autoChatTopic': True}))
+            self.assertTrue(json.loads(pref.body)['data']['autoChatTopic'])
+            await workspace.select('chat')
+            revision = workspace.state['revision']
+            result = await SimpleHttpServer.chat_topic(http, self.request({'title': '阳台种花', 'revision': revision}))
+            self.assertEqual('阳台种花', json.loads(result.body)['data']['topic']['title'])
+
+            response = await self.api.handle_send(self.request(
+                {'text': '聊天主题：森林徒步', 'deviceId': 'device', 'requestId': 'legacy-topic'}
+            ))
+            self.assertEqual(200, response.status)
+            record = self.api.requests['legacy-topic']
+            await record.task
+            self.assertEqual('server_done', record.status)
+            self.assertEqual('森林徒步', workspace.topic['title'])
+            conn.websocket.send.assert_not_awaited()
+            await workspace._deliver_chat_announcement()
+
+        self.assertTrue(conn.report_queue.empty())
+        conn.executor.submit.assert_not_called()
+        self.assertEqual(['assistant'], [item.role for item in conn.dialogue.dialogue])
+        self.assertIn('森林徒步', conn.dialogue.dialogue[0].content)
+        frames = [json.loads(call.args[0]) for call in conn.websocket.send.await_args_list]
+        self.assertEqual(['tts'], [frame['type'] for frame in frames])
+        self.assertTrue(frames[0]['listen_after'])
+        self.assertEqual(3, conn.tts.tts_text_queue.qsize())
+        opening = [conn.tts.tts_text_queue.get_nowait() for _ in range(3)]
+        self.assertEqual({frames[0]['stream_id']}, {item.sentence_id for item in opening})
+        self.assertEqual('已切换到闲聊模式。那就聊「森林徒步」。你想从哪里说起？', opening[1].content_detail)
 
     async def test_web_study_commands_speak_and_wait_for_the_bound_reply(self):
         from core.conversation.requests import response_progress

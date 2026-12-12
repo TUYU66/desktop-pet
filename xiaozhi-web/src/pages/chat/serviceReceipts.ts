@@ -38,7 +38,13 @@ export function serviceHistory(rows: HistoryRow[]) {
       hidden.add(id);
       continue;
     }
-    if (isUser(row)) { user = row; continue; }
+    if (isUser(row)) {
+      if (/^聊天主题[：:]\s*\S/u.test(row.content.trimStart())) {
+        hidden.add(id);
+        user = undefined;
+      } else user = row;
+      continue;
+    }
     const mode = legacyMode(row);
     const command = user ? clean(user.content).replace(/[，、／/\s]/g, '') : '';
     if (mode) {

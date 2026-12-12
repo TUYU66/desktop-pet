@@ -8,6 +8,10 @@ from core.reminders import client as reminder_client
 from core.reminders.parser import parse_time, title_from, ZONE, number
 
 TERMINAL={'completed','cancelled','expired','missed'}
+REMINDER_CONTROL = re.compile(
+    r'^(?:请|帮我|给我|麻烦你?|把|先)*(?:取消|暂停|恢复|关闭|关掉|不用)'
+    r'\S*(?:提醒|日程|周期计划|(?P<short_cycle>周期)(?=吧?[\s。！!，,]*$))'
+)
 
 
 def expects_reply(conn):
@@ -46,7 +50,8 @@ def relevant(text):
     from core.reminders.edits import edit_request
     if edit_request(text): return True
     if re.search(r'(?:不要|不需要|别).{0,12}(?:提醒我|叫我)',text): return False
-    return bool(re.search(r'提醒|日程|周期计划|今天.{0,8}安排|明天.{0,8}安排|叫我|收到|知道了|关掉吧|好了',text))
+    return bool(REMINDER_CONTROL.match(text.strip()) or re.search(
+        r'提醒|日程|周期计划|今天.{0,8}安排|明天.{0,8}安排|叫我|收到|知道了|关掉吧|好了',text))
 
 
 def scoped_request(conn, text):
@@ -61,7 +66,7 @@ def scoped_request(conn, text):
         return True
     if re.search(r'如果|假如|比如|举例|引用|他说|她说', masked):
         return False
-    if not write_blocked(masked) and re.match(r'^(?:请|帮我|给我|麻烦你?|把|先)*(?:取消|暂停|恢复|关闭|关掉|不用)\S*(?:提醒|日程|周期计划)', masked):
+    if not write_blocked(masked) and REMINDER_CONTROL.match(masked.strip()):
         return True
     marker = MARKER.search(masked)
     if marker and not write_blocked(masked):
@@ -81,7 +86,10 @@ def scoped_request(conn, text):
 
 
 async def respond(conn,text):
-    from core.reminders.routing import route
+    from core.reminders.routing import ATTRS, route
+    # A refusal before a new request isn't itself a reminder command.
+    if not any(getattr(conn, attr, None) for attr in ATTRS) and not expects_reply(conn):
+        text = re.sub(r'^\s*(?:不用|不需要|不要)(?:设置?|安排)(?:日程)?提醒[，,。！!；;\s]+(?=\S)', '', text)
     return await route(conn,alarm_as_reminder(text) or text,_respond)
 
 
@@ -111,14 +119,6 @@ async def _respond(conn,text):
     if not is_batch_pending(conn):
         batch_answer=await batch_handle(conn,text)
         if batch_answer is not None: return batch_answer
-    from core.reminders.invitation import handle as invite
-    try:
-        invitation_answer,text=await invite(conn,text)
-        if invitation_answer is not None: return invitation_answer
-    except Exception as exc:
-        conn.schedule_invitation=None
-        conn.logger.bind(tag=__name__).warning('日程邀请识别失败，保持原有提醒: {}',type(exc).__name__)
-        return None
     pending=getattr(conn,'schedule_pending',None)
     if pending and time.monotonic()>pending['expires']:
         conn.schedule_pending=None; pending=None
@@ -296,7 +296,10 @@ async def _respond(conn,text):
         if semantic_id is not None:
             candidates=[x for x in candidates if x['id']==semantic_id]
         named=[x for x in candidates if x['title'] in combined]
+        control = REMINDER_CONTROL.match(original.strip())
         if named: candidates=named
+        elif plan_scope and control and control['short_cycle']:
+            candidates=[]
         elif not plan_scope and action in ('confirm','snooze'):
             candidates=[x for x in candidates if x['status'] in ('dispatching','awaiting_confirmation','retry_pending','delivery_unknown','missed','expired')]
         selected=None
@@ -400,9 +403,8 @@ def recurrence_text(rule,ms):
 
 def handle_sync(conn,text):
     if getattr(conn,'loop',None) is None: return False
-    from core.reminders.invitation import candidate
     from core.reminders.reply import reply_candidate
-    if not isinstance(text,str) or not (relevant(text) or getattr(conn,'schedule_pending',None) or getattr(conn,'schedule_batch_pending',None) or getattr(conn,'schedule_edit_pending',None) or getattr(conn,'schedule_control_pending',None) or getattr(conn,'schedule_invitation',None) or candidate(text) or expects_reply(conn) or reply_candidate(conn,text)): return False
+    if not isinstance(text,str) or not (relevant(text) or getattr(conn,'schedule_pending',None) or getattr(conn,'schedule_batch_pending',None) or getattr(conn,'schedule_edit_pending',None) or getattr(conn,'schedule_control_pending',None) or expects_reply(conn) or reply_candidate(conn,text)): return False
     import asyncio
     from core.providers.tts.dto.dto import TTSMessageDTO,SentenceType,ContentType
     conn.schedule_write_receipt = False

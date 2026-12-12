@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import PageDoodle from '../../components/PageDoodle';
 import { createPortal } from 'react-dom';
 import type { KeyboardEvent } from 'react';
-import { Alert, App, Button, DatePicker, Input, Modal, Space, Spin, Tag } from 'antd';
+import { Alert, App, Button, DatePicker, Input, Modal, Space, Spin, Switch, Tag } from 'antd';
 import { CloseOutlined, DeleteOutlined, ReloadOutlined, RobotOutlined, SendOutlined, SettingOutlined, WifiOutlined } from '@ant-design/icons';
 import { Link, useLocation } from 'react-router-dom';
 import dayjs from 'dayjs';
@@ -14,7 +14,7 @@ import request from '../../api/request';
 import { startPolling } from '../../utils/polling';
 import useUnsavedChanges from '../../hooks/useUnsavedChanges';
 import { ChatAvatar } from '../../components/ChatAvatar';
-import { chatDate, chatDateLabel, chatTime, chatTimeLabel } from './chatTime';
+import { chatDate, chatDateLabel, chatTime, chatTimeLabel, isInChatSession } from './chatTime';
 import { useChatDates, useChatHistory } from './useChatHistory';
 import type { HistoryMode } from './useChatHistory';
 import { requestLabels, submissionBlocks, useChatSubmission } from './useChatSubmission';
@@ -73,7 +73,12 @@ export default function ChatRoom({ compact = false, topicPickerRequest = 0 }: { 
   const submission = useChatSubmission(wakeWord);
   const activeRequest = submission.record?.session === conversation.session ? submission.record : null;
   const topic = useModeTheme(state => state.topic);
+  const chatTopics = useModeTheme(state => state.chatTopics);
+  const autoChatTopic = useModeTheme(state => state.autoChatTopic);
+  const savingChatTopic = useModeTheme(state => state.savingChatTopic);
+  const updateChatTopic = useModeTheme(state => state.updateChatTopic);
   const chatSince = useModeTheme(state => state.chatSince);
+  const chatGaps = useModeTheme(state => state.chatGaps);
   const [choosing, setChoosing] = useState(false);
   const [customTopic, setCustomTopic] = useState('');
   const lastPickerRequest = useRef(topicPickerRequest);
@@ -198,10 +203,10 @@ export default function ChatRoom({ compact = false, topicPickerRequest = 0 }: { 
 
   const dateSet = useMemo(() => new Set(dates.dates), [dates.dates]);
   const { receipts, hidden } = useMemo(() => serviceHistory(history.items), [history.items]);
-  const visibleMessages = useMemo(() => history.items.filter(item => !hidden.has(String(item.id))
-    && (!compact || (chatSince !== null && chatTime(item.reportTime || item.createDate) >= chatSince
-      && !((item.chatType === '1' || item.chatType === 'user') && item.content.startsWith('聊天主题：'))))
-    && (!selectedDate || chatDate(item.createDate) === selectedDate)), [history.items, hidden, selectedDate, compact, chatSince]);
+  const visibleMessages = useMemo(() => history.items.filter(item => {
+    if (hidden.has(String(item.id)) || (selectedDate && chatDate(item.createDate) !== selectedDate)) return false;
+    return !compact || isInChatSession(item.reportTime || item.createDate, chatSince, chatGaps);
+  }), [history.items, hidden, selectedDate, compact, chatSince, chatGaps]);
 
   useEffect(() => {
     if (selectedDate && dates.ready && !dateSet.has(selectedDate)) {
@@ -262,13 +267,37 @@ export default function ChatRoom({ compact = false, topicPickerRequest = 0 }: { 
   };
   const chooseTopic = async (value: string) => {
     const title = value.trim();
-    if (!title || title === topic?.title || !conversation.session || blocked) return;
-    await submission.submit('聊天主题：' + title, deviceId, conversation.session, () => {
+    if (!title || title === topic?.title || useModeTheme.getState().savingChatTopic) return;
+    try {
+      await updateChatTopic({ title });
+      if (!alive.current) return;
       setCustomTopic('');
-      setChoosing(false); followMessages.current = true;
-      void useModeTheme.getState().refresh(new AbortController().signal).catch(() => {});
+      setChoosing(false);
+      followMessages.current = true;
       void history.refreshNew();
-    });
+    } catch (error) {
+      message.error(errorText(error, '话题未更新，请重试'));
+    }
+  };
+  const changeAutoChatTopic = async (enabled: boolean) => {
+    try {
+      await updateChatTopic({ autoChatTopic: enabled });
+    } catch (error) {
+      message.error(errorText(error, '自动开场设置未更新，请重试'));
+    }
+  };
+  const endChat = async () => {
+    try {
+      await updateChatTopic({ endChat: true });
+      if (!alive.current) return;
+      setChoosing(false);
+      setCustomTopic('');
+      setUnread(false);
+      followMessages.current = true;
+      message.success('本次闲聊已结束');
+    } catch (error) {
+      message.error(errorText(error, '闲聊未结束，请重试'));
+    }
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -338,18 +367,27 @@ export default function ChatRoom({ compact = false, topicPickerRequest = 0 }: { 
       {!headerTarget && !compact && chatHeading}
       {compact && <div id="overview-chat-topic" className="mini-chat-heading">
         <div className="section-heading"><h2>{topic?.title || '聊天主题'}</h2>
-        {topic && <Button type="link" onClick={() => setChoosing(!choosing)}>换个话题</Button>}</div>
+          <Space wrap size={8}>
+            <span className="auto-chat-topic">
+              <Switch size="small" checked={autoChatTopic} loading={savingChatTopic}
+                aria-label="进入闲聊模式时随机选题并播报" onChange={enabled => void changeAutoChatTopic(enabled)} />
+              <span>进入时自动开场</span>
+            </span>
+            {topic && <Button type="link" onClick={() => setChoosing(!choosing)}>换个话题</Button>}
+            {chatSince !== null && <Button disabled={savingChatTopic} onClick={() => void endChat()}>结束闲聊</Button>}
+          </Space>
+        </div>
         {(!topic || choosing) && <>
-          <Space wrap>{['今天的小事','游戏与冒险','旅行见闻','音乐分享','电影与书','美食发现'].map(title =>
-          <Button key={title} disabled={!conversation.session || blocked || posting || title === topic?.title} onClick={() => void chooseTopic(title)}>{title}</Button>)}</Space>
+          <Space wrap>{chatTopics.map(title =>
+          <Button key={title} disabled={savingChatTopic || title === topic?.title} onClick={() => void chooseTopic(title)}>{title}</Button>)}</Space>
           <div className="custom-chat-topic">
             <Input aria-label="自定义话题" placeholder="输入自定义话题"
-              value={customTopic} maxLength={60} disabled={blocked}
+              value={customTopic} maxLength={60} disabled={savingChatTopic}
               onChange={event => setCustomTopic(event.target.value)}
               onPressEnter={event => {
                 if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) void chooseTopic(customTopic);
               }} />
-            <Button type="primary" disabled={!conversation.session || blocked || !customTopic.trim() || customTopic.trim() === topic?.title}
+            <Button type="primary" disabled={savingChatTopic || !customTopic.trim() || customTopic.trim() === topic?.title}
               onClick={() => void chooseTopic(customTopic)}>开始聊</Button>
           </div>
         </>}

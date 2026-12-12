@@ -48,7 +48,15 @@ class StudyStore:
                 db.execute("INSERT OR REPLACE INTO pet_settings VALUES ('chat_topic',?)", (json.dumps(topic),))
             return topic
 
-    def update(self, target=None, action=None, session_id=None, now=None, break_minutes=None, notified=None, boot_id=None, playlist=None, reminder_text=None, playback_mode=None, *, device_online=True, recover_running=False):
+    def chat_auto_topic(self, enabled=None):
+        with closing(_connect(self.path)) as db, db:
+            if enabled is not None:
+                db.execute("INSERT OR REPLACE INTO pet_settings VALUES ('chat_auto_topic',?)", ("1" if enabled else "0",))
+                return enabled
+            row = db.execute("SELECT value FROM pet_settings WHERE key='chat_auto_topic'").fetchone()
+            return row is not None and row[0] == "1"
+
+    def update(self, target=None, action=None, session_id=None, now=None, break_minutes=None, notified=None, boot_id=None, playlist=None, reminder_text=None, playback_mode=None, *, device_online=True, recover_running=False, initial_chat_title=None, chat_action=None, chat_input_at=None):
         if not device_online and action in TIMER_ACTIONS:
             raise ValueError("请先连接设备，再操作专注计时。")
         with closing(_connect(self.path)) as db, db:
@@ -59,10 +67,15 @@ class StudyStore:
             mode, revision, raw = db.execute("SELECT mode,revision,session FROM workspace").fetchone()
             session = json.loads(raw) if raw else None
             settings = dict(db.execute("SELECT key,value FROM pet_settings"))
+            chat_away = json.loads(settings.get("chat_away", "null"))
+            if chat_away and at >= chat_away[0] + RESUME_WINDOW_MS:
+                chat_away = None
             if boot_id and settings.get("boot") != boot_id:
                 db.execute("INSERT OR REPLACE INTO pet_settings VALUES ('boot',?)", (boot_id,))
                 mode, revision, session = "standard", revision + 1, None
                 db.execute("UPDATE workspace SET mode=?,revision=?,session=NULL", (mode,revision))
+                db.execute("DELETE FROM pet_settings WHERE key='chat_away'")
+                chat_away = None
             minutes, = db.execute("SELECT break_minutes FROM study_preferences WHERE id=1").fetchone()
             if session and session["day"] != day:
                 if mode == "study" and session["status"] in ("running", "paused"):
@@ -79,6 +92,9 @@ class StudyStore:
                 duration = session["elapsed"] if recover_running else elapsed(session, at)
                 session.update(status="paused", elapsed=duration, since=at)
             if target and target != mode:
+                if mode == "chat" and settings.get("chat_entered_at") != "0":
+                    chat_away = [at, revision]
+                    db.execute("INSERT OR REPLACE INTO pet_settings VALUES ('chat_away',?)", (json.dumps(chat_away),))
                 if mode == "study" and session["status"] != "ended":
                     status = "away-ready" if session["status"] == "ready" else "away-paused"
                     session.update(elapsed=elapsed(session, at), since=at, status=status)
@@ -91,8 +107,41 @@ class StudyStore:
                         session = new_session(at, day, "ready")
                 mode, revision = target, revision + 1
                 if mode == "chat":
-                    settings["chat_entered_at"] = str(at)
-                    db.execute("INSERT OR REPLACE INTO pet_settings VALUES ('chat_entered_at',?)", (str(at),))
+                    gaps = []
+                    topic = None
+                    if chat_away:
+                        left_at, previous_revision = chat_away
+                        gaps = json.loads(settings.get("chat_gaps", "[]"))
+                        gaps.append([left_at, at])
+                        previous_topic = json.loads(settings.get("chat_topic", "null"))
+                        if previous_topic and previous_topic["revision"] == previous_revision:
+                            topic = dict(previous_topic, revision=revision)
+                    elif initial_chat_title:
+                        topic = dict(title=initial_chat_title, revision=revision, since=at)
+                    started = settings.get("chat_entered_at", str(at)) if chat_away else str(at)
+                    settings.update(chat_entered_at=started, chat_gaps=json.dumps(gaps), chat_topic=json.dumps(topic))
+                    db.executemany("INSERT OR REPLACE INTO pet_settings VALUES (?,?)",
+                                   [(key, settings[key]) for key in ("chat_entered_at", "chat_gaps", "chat_topic")])
+                    db.execute("DELETE FROM pet_settings WHERE key='chat_away'")
+                    chat_away = None
+            if chat_action:
+                if mode != "chat":
+                    raise ValueError("请先进入闲聊模式")
+                idle = settings.get("chat_entered_at") == "0"
+                if (chat_action == "end" and not idle) or (chat_action == "start" and idle):
+                    revision += 1
+                    if chat_action == "end":
+                        settings["chat_ended_at"] = str(at)
+                        started, topic = 0, None
+                    else:
+                        ended = int(settings.get("chat_ended_at", "0"))
+                        started = max(ended, min(chat_input_at, at)) if chat_input_at is not None else at
+                        topic = (dict(title=initial_chat_title, revision=revision, since=started)
+                                 if initial_chat_title else None)
+                    settings.update(chat_entered_at=str(started), chat_gaps="[]", chat_topic=json.dumps(topic))
+                    keys = ("chat_entered_at", "chat_gaps", "chat_topic", "chat_ended_at")
+                    db.executemany("INSERT OR REPLACE INTO pet_settings VALUES (?,?)",
+                                   [(key, settings[key]) for key in keys if key in settings])
             if action is not None:
                 if mode != "study" or (session_id is not None and session_id != session["id"]):
                     raise ValueError("专注状态已变化，请查看当前计时")
@@ -144,7 +193,7 @@ class StudyStore:
                 session["lastReminderAt"] = at
                 session["lastReminderText"] = settings.get("reminder_text", "起来休息一下吧。")
             encoded = json.dumps(session) if session else None
-            if encoded != raw or target:
+            if encoded != raw or target or chat_action:
                 db.execute("UPDATE workspace SET mode=?,revision=?,session=?", (mode, revision, encoded))
             public = None if mode != "study" else dict(id=session["id"], status=session["status"],
                             elapsedMs=elapsed(session, at), award=session["award"], breakMinutes=minutes,
@@ -168,6 +217,12 @@ class StudyStore:
                     entered = str(topic["since"] if topic and topic["revision"] == revision else at)
                     db.execute("INSERT INTO pet_settings VALUES ('chat_entered_at',?)", (entered,))
                 state["chatSince"] = int(entered)
+                state["chatGaps"] = json.loads(settings.get("chat_gaps", "[]"))
+                topic = json.loads(settings.get("chat_topic", "null"))
+                if topic and topic["revision"] == revision:
+                    state["topic"] = topic
+            elif chat_away:
+                state["chatResumeUntil"] = chat_away[0] + RESUME_WINDOW_MS
             if session and session["status"] in RESUMABLE_STATUSES:
                 tomorrow = moment.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
                 state["studyResumeUntil"] = min(session["since"] + RESUME_WINDOW_MS, int(tomorrow.timestamp() * 1000))

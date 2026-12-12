@@ -2,6 +2,7 @@
 #include "calibration_deadline.h"
 #include "imu_sample.h"
 #include "gyro_calibration.h"
+#include "bluetooth_movement.h"
 
 
 volatile float battery = 12.0f;
@@ -42,6 +43,7 @@ static volatile uint32_t diagnostic_imu_max_dt;
 static volatile u8 diagnostic_error, diagnostic_error_phase;
 static volatile u8 bluetooth_control_enabled;
 static volatile uint32_t bluetooth_command_ms;
+static volatile BluetoothMovement bluetooth_movement;
 
 typedef struct {
     u8 enabled;
@@ -888,6 +890,16 @@ void Chassis_FormatState(char *text, unsigned int size)
              (unsigned int)pose, (unsigned int)stopped, (unsigned int)bluetooth);
 }
 
+void Chassis_FormatBluetoothMovement(char *text, unsigned int size)
+{
+    uint32_t irq = __get_PRIMASK(), now, total;
+    __disable_irq();
+    now = HAL_GetTick();
+    total = bluetooth_movement.total_ms;
+    __set_PRIMASK(irq);
+    snprintf(text, size, "DIAG,BTMOVE,1,%lu,%lu\n", (unsigned long)now, (unsigned long)total);
+}
+
 u8 Chassis_MotionWatchdog(void)
 {
     uint32_t irq = __get_PRIMASK(), now;
@@ -1080,6 +1092,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
          * sample timestamps still enforce the bounded gap. Motion keeps the
          * existing invalid-frame behaviour below. */
         angle_sample_valid = 0;
+        bluetooth_movement.moving = 0;
         rear_support_samples = 0;
         standing_samples = 0;
         return;
@@ -1098,6 +1111,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     diagnostic_right = encoder_right;
     Get_Velocity_Form_Encoder(encoder_left, encoder_right);
     if (Chassis_GyroActive()) {
+        bluetooth_movement.moving = 0;
         if (!HAL_GPIO_ReadPin(KEY1_GPIO_Port, KEY1_Pin)) {
             calibration_key_blocked = 1; calibration_key_release_ms = 0;
         }
@@ -1124,6 +1138,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     else rear_support_samples = 0;
 
     if (calibration_on_imu(encoder_left, encoder_right)) {
+        bluetooth_movement.moving = 0;
         record_control(0, 0, 0, 0, encoder_left, encoder_right);
         return;
     }
@@ -1195,6 +1210,9 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     else {
         Motor_ResetBalanceCompensation();
     }
+    BluetoothMovement_Observe(&bluetooth_movement, angle_last_update_ms,
+        motor_enabled && bluetooth_control_enabled && chassis_rest_state == 0 &&
+        g_newcarstate != enSTOP && myabs(encoder_left) + myabs(encoder_right) >= 2);
     record_control(motor_enabled, balance_pwm, velocity_pwm, turn_pwm, encoder_left, encoder_right);
 }
 

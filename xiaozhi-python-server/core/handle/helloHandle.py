@@ -64,6 +64,8 @@ async def handleHelloMessage(conn: "ConnectionHandler", msg_json):
     if (conn.features or {}).get("service_status"):
         welcome["features"]["service_status"] = True
         welcome["services"] = connection_services(conn)
+    if (conn.features or {}).get("bluetooth_movement_live") is True:
+        welcome["features"]["bluetooth_movement_live"] = True
     if supports_standby(conn):
         conn.standby = True
         conn.last_transport_time = time.time() * 1000
@@ -72,6 +74,8 @@ async def handleHelloMessage(conn: "ConnectionHandler", msg_json):
     register = getattr(conn, "register_device", None)
     if register is not None:
         await register()
+    from core.device.face import sync_pet_display
+    await sync_pet_display(conn)
     # The hello must precede MCP initialization: background device handshakes
     # can now process incoming messages while waiting for the server hello.
     if initialize_mcp:

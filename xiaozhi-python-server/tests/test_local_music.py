@@ -153,7 +153,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         with patch('plugins_func.functions.play_music.player', return_value=fake):
             result = await ServerPluginExecutor(conn).execute(conn, 'play_music', {'action':'pause'})
             self.assertIn('暂停', result.result)
-            fake.command.assert_awaited_once_with('pause', name=None, volume=None, after_sentence='sentence', source=None, artist=None, title=None, mode=None)
+            fake.command.assert_awaited_once_with('pause', name=None, volume=None, after_sentence='sentence', source=None, artist=None, title=None, mode=None, playlist_name=None, playlist_kind=None)
 
     async def test_mode_plugin_calls_player_and_confirms_single_repeat(self):
         from plugins_func.functions.play_music import play_music
@@ -162,7 +162,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         with patch('plugins_func.functions.play_music.player', return_value=fake):
             result = await play_music(conn, action='mode', mode='single')
         self.assertIn('单曲循环', result.result)
-        fake.command.assert_awaited_once_with('mode', name=None, volume=None, after_sentence='sentence', source=None, artist=None, title=None, mode='single')
+        fake.command.assert_awaited_once_with('mode', name=None, volume=None, after_sentence='sentence', source=None, artist=None, title=None, mode='single', playlist_name=None, playlist_kind=None)
 
 
 class ApiTests(unittest.IsolatedAsyncioTestCase):

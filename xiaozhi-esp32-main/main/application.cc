@@ -297,6 +297,7 @@ void Application::Run() {
                 // A missed heartbeat ends even an active conversation. Sending
                 // microphone data cannot prove that Python is still responding.
                 if (maintenance_ticks_ % 5 == 0) protocol_->MaintainConnection(false);
+                protocol_->ReportBluetoothMovement();
                 if (!protocol_->IsAudioChannelOpened() && !connection_task_running_ &&
                         (state == kDeviceStateListening || state == kDeviceStateSpeaking)) {
                     StopUnavailableConversation();

@@ -308,6 +308,11 @@ class V2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("message-1", store.rows[0]["sourceMessageId"])
         self.assertEqual(request("我养三只猫").observed_at, store.rows[0]["observedAt"])
 
+    async def test_evidence_cannot_join_digits_separated_by_punctuation(self):
+        op = grounded(dict(action="add", reason="new", memory=memory(content="用户养了21只猫")), "我养21只猫")
+        _, store, _ = await self.run_case("我养2，1只猫", [], [op])
+        self.assertEqual([], store.commits)
+
     async def test_retriever_returns_sources_and_never_binds_by_key(self):
         store = Store([memory(source="我的三只猫"), memory(content="朋友养有三只猫", source="朋友有三只猫")])
         batch = await retrieve(store, "role", (RetrievalIntent(("猫",), "猫数量"),))

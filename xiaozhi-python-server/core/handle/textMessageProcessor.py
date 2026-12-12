@@ -28,8 +28,15 @@ class TextMessageProcessor:
                 # MCP replies include frequent control-panel snapshots. Keep
                 # their full payload out of normal logs; failures are logged
                 # by the MCP handler below.
-                if message_type != "mcp":
+                if message_type not in ("mcp", "bluetooth_movement"):
                     conn.logger.bind(tag=TAG).info(f"收到{message_type}消息：{message}")
+
+                if message_type == "bluetooth_movement":
+                    active = msg_json.get("active")
+                    if type(active) is bool and (getattr(conn, "features", None) or {}).get("bluetooth_movement_live") is True:
+                        from core.conversation.growth import accept_bluetooth_movement
+                        await accept_bluetooth_movement(conn, msg_json.get("bluetoothMovement"), active=active)
+                    return
 
                 if message_type == "ota_progress":
                     server = getattr(conn, "server", None)

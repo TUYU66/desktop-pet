@@ -27,16 +27,30 @@ class StudyTests(unittest.TestCase):
         def at(seconds):
             return self.start + timedelta(seconds=seconds)
 
+        def millis(seconds):
+            return int(at(seconds).timestamp() * 1000)
+
         state, _ = self.store.update(target="chat", now=at(10))
-        self.assertEqual(state["chatSince"], int(at(10).timestamp()*1000))
+        self.assertEqual(state["chatSince"], millis(10))
         self.store.chat_topic(state["revision"], "第一个话题")
-        self.store.chat_topic(state["revision"], "第二个话题")
+        topic = self.store.chat_topic(state["revision"], "第二个话题")
         self.store = StudyStore(self.path, self.initial)
-        self.assertEqual(self.store.update(now=at(20))[0], state)
+        self.assertEqual(self.store.update(now=at(20))[0], dict(state, topic=topic))
         standard, _ = self.store.update(target="standard", now=at(30))
         self.assertNotIn("chatSince", standard)
-        next_chat, _ = self.store.update(target="chat", now=at(40))
-        self.assertEqual(next_chat["chatSince"], int(at(40).timestamp()*1000))
+        self.assertEqual(standard["chatResumeUntil"], millis(90))
+
+        self.store = StudyStore(self.path, self.initial)
+        resumed, _ = self.store.update(target="chat", now=at(89), initial_chat_title="新的自动话题")
+        self.assertEqual(resumed["chatSince"], millis(10))
+        self.assertEqual(resumed["chatGaps"], [[millis(30), millis(89)]])
+        self.assertEqual(resumed["topic"], dict(topic, revision=resumed["revision"]))
+
+        self.store.update(target="standard", now=at(100))
+        fresh, _ = self.store.update(target="chat", now=at(160), initial_chat_title="新的自动话题")
+        self.assertEqual(fresh["chatSince"], millis(160))
+        self.assertEqual(fresh["chatGaps"], [])
+        self.assertEqual(fresh["topic"]["title"], "新的自动话题")
 
     def test_break_interval_uses_active_time_and_persists(self):
         configured = self.step(30, action="break_interval", break_minutes=1)

@@ -52,7 +52,6 @@ class Message:
             tool_call_id=None,
             is_temporary=False,
             is_user_input=True,
-            lookup_text=None,
     ):
         self.uniq_id = uniq_id if uniq_id is not None else str(uuid.uuid4())
         self.role = role
@@ -61,7 +60,6 @@ class Message:
         self.tool_call_id = tool_call_id
         self.is_temporary = is_temporary  # 标记临时消息（如工具调用提醒）
         self.is_user_input = is_user_input  # user 协议角色不一定是真实用户原话。
-        self.lookup_text = lookup_text
         self.created_at = datetime.now()  # 记忆解释相对时间使用原话产生时刻，而不是后台落库时刻。
 
 

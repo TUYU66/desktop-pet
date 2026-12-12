@@ -54,7 +54,3 @@ void Display::SetTheme(Theme* theme) {
     Settings settings("display", true);
     settings.SetString("theme", theme->name());
 }
-
-void Display::SetPowerSaveMode(bool on) {
-    ESP_LOGW(TAG, "SetPowerSaveMode: %d", on);
-}

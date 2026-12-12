@@ -82,8 +82,10 @@ def is_punctuation_or_emoji(char):
     return is_emoji(char)
 
 
-async def get_emotion(conn: "ConnectionHandler", text):
+async def get_emotion(conn: "ConnectionHandler", text, *, sentence_id=None):
     """获取文本内的情绪消息"""
+    if sentence_id is not None and (conn.sentence_id != sentence_id or conn.client_abort):
+        return
     emoji = ""
     emotion = "neutral"
     for char in text:

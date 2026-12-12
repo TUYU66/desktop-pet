@@ -42,6 +42,9 @@ protected:
     std::unique_ptr<LvglGif> gif_controller_ = nullptr;
     lv_obj_t* emoji_box_ = nullptr;
     std::unique_ptr<robo_eyes::RoboEyes> robo_eyes_;
+    PetMode pet_mode_ = PetMode::Standard;
+    int64_t standby_status_started_us_ = 0;
+    const char* StandbyStatusText() const override;
     void ApplyEyesStyle();
     lv_obj_t* chat_message_label_ = nullptr;
     bool subtitle_is_user_ = false;
@@ -67,6 +70,7 @@ protected:
 public:
     ~LcdDisplay();
     virtual void SetEmotion(const char* emotion) override;
+    void SetPetDisplayState(PetMode mode, int stage) override;
     bool SetFaceExpression(const std::string& emotion);
     std::string GetFaceStateJson();
     bool SetFaceColors(int eye_color, int mouth_color);

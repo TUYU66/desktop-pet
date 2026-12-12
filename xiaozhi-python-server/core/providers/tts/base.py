@@ -7,6 +7,7 @@ import threading
 import time
 import traceback
 import concurrent.futures
+from collections import deque
 
 from core.utils import p3
 from datetime import datetime
@@ -29,6 +30,8 @@ from core.providers.tts.dto.dto import (
 
 TAG = __name__
 logger = setup_logging()
+MAX_SEGMENT_CHARS = 80
+CLAUSE_BREAK_AFTER_CHARS = 36
 
 
 class TTSProviderBase(ABC):
@@ -85,12 +88,11 @@ class TTSProviderBase(ABC):
             ";",
             "：",
         )
-        self.tts_stop_request = False
         self.processed_chars = 0
         self.is_first_sentence = True
         try:
-            self.min_segment_chars = max(1,min(int(config.get('tts_min_segment_chars',12)),80))
-        except (TypeError,ValueError):
+            self.min_segment_chars = max(1, min(int(config.get("tts_min_segment_chars", 12)), MAX_SEGMENT_CHARS))
+        except (TypeError, ValueError):
             self.min_segment_chars = 12
 
     def generate_filename(self, extension=".wav"):
@@ -122,12 +124,74 @@ class TTSProviderBase(ABC):
             logger.bind(tag=TAG).error(f"TTS 异步执行异常: {e}")
             return None
 
+    def _speech_cancelled(self, sentence_id, generation=None):
+        stop_event = getattr(self.conn, "stop_event", None)
+        return (self.conn.client_abort
+                or getattr(self.conn, "_closing", False)
+                or (sentence_id is not None and sentence_id != self.conn.sentence_id)
+                or (generation is not None and generation != getattr(self.conn, "input_generation", 0))
+                or (stop_event is not None and stop_event.is_set()))
+
+    def _uses_buffered_lookahead(self):
+        return False
+
+    async def _prepare_buffered_segment(self, text, sentence_id):
+        started = time.monotonic()
+        spoken = MarkdownCleaner.clean_markdown(text)
+        if self._correct_words_pattern:
+            spoken = self._correct_words_pattern.sub(
+                lambda match: self.correct_words[match.group(0)], spoken
+            )
+        for attempt in range(1, 6):
+            if self._speech_cancelled(sentence_id):
+                return None
+            try:
+                audio = await asyncio.wait_for(self.text_to_speak(spoken, None), self.tts_timeout)
+            except Exception as error:
+                logger.bind(tag=TAG).warning("语音生成失败第 {} 次，错误: {}", attempt, error)
+                continue
+            if audio:
+                logger.bind(tag=TAG).info(
+                    "tts_timing synthesis_ms={}, text_chars={}, sentence_id={}",
+                    round((time.monotonic() - started) * 1000), len(text), sentence_id,
+                )
+                return audio
+        return None
+
+    def _emit_buffered_segment(self, text, sentence_id, audio, opus_handler, *, generation):
+        if self._speech_cancelled(sentence_id, generation):
+            return
+        if not audio:
+            logger.bind(tag=TAG).error("语音生成未完成，sentence_id={}", sentence_id)
+            from core.conversation.requests import response_error
+            response_error(self.conn, sentence_id)
+            return
+
+        def send_packet(data):
+            if opus_handler and not self._speech_cancelled(sentence_id, generation):
+                opus_handler(data)
+
+        self.tts_audio_queue.put((SentenceType.FIRST, None, text, sentence_id))
+        audio_bytes_to_data_stream(
+            audio, file_type=self.audio_file_type, is_opus=True, callback=send_packet,
+            sample_rate=self.conn.sample_rate, opus_encoder=self.opus_encoder,
+        )
+
     def to_tts_stream(self, text, opus_handler: Callable[[bytes], None] = None) -> None:
-        generation_started=time.monotonic()
         sentence_id = getattr(self, 'current_sentence_id', None)
+        generation = getattr(self.conn, "input_generation", 0)
+        if self._speech_cancelled(sentence_id):
+            return
+        if self.delete_audio_file:
+            audio = self._run_async_with_timeout(
+                lambda: self._prepare_buffered_segment(text, sentence_id),
+                timeout=5 * self.tts_timeout + 1,
+            )
+            self._emit_buffered_segment(text, sentence_id, audio, opus_handler, generation=generation)
+            return
+
         def cancelled():
-            return (self.conn.client_abort or (sentence_id is not None
-                    and sentence_id != self.conn.sentence_id))
+            return self._speech_cancelled(sentence_id)
         original_handler = opus_handler
         def guarded_handler(data):
             if not cancelled() and original_handler:
@@ -141,85 +205,40 @@ class TTSProviderBase(ABC):
         if self._correct_words_pattern:
             text = self._correct_words_pattern.sub(lambda m: self.correct_words[m.group(0)], text)
         max_repeat_time = 5
-        if self.delete_audio_file:
-            # 需要删除文件的直接转为音频数据
-            while max_repeat_time > 0:
+        tmp_file = self.generate_filename()
+        try:
+            while not os.path.exists(tmp_file) and max_repeat_time > 0:
                 if cancelled(): return None
                 try:
-                    audio_bytes = self._run_async_with_timeout(
-                        lambda: self.text_to_speak(text, None),
-                        timeout=self.tts_timeout
-                    )
-                    if cancelled(): return None
-                    if audio_bytes:
-                        # 使用原始文本用于显示/上报
-                        logger.bind(tag=TAG).info(f"TTS音频字节: {len(audio_bytes)}B, opus_encoder={'有' if self.opus_encoder else '无'}, sample_rate={self.conn.sample_rate}")
-                        logger.bind(tag=TAG).info('tts_timing synthesis_ms={}, text_chars={}',
-                            round((time.monotonic()-generation_started)*1000),len(original_text))
-                        self.tts_audio_queue.put((SentenceType.FIRST, None, original_text, getattr(self, 'current_sentence_id', None)))
-                        audio_bytes_to_data_stream(
-                            audio_bytes,
-                            file_type=self.audio_file_type,
-                            is_opus=True,
-                            callback=opus_handler,
-                            sample_rate=self.conn.sample_rate,
-                            opus_encoder=self.opus_encoder,
-                        )
-                        break
-                    else:
-                        max_repeat_time -= 1
+                    self._run_async_with_timeout(lambda: self.text_to_speak(text, tmp_file), timeout=self.tts_timeout)
+                    if not os.path.exists(tmp_file): max_repeat_time -= 1
                 except Exception as e:
                     logger.bind(tag=TAG).warning(
                         f"语音生成失败{5 - max_repeat_time + 1}次: {original_text}，错误: {e}"
                     )
+                    # 未执行成功，删除文件
+                    if os.path.exists(tmp_file):
+                        os.remove(tmp_file)
                     max_repeat_time -= 1
+
+            if cancelled(): return None
             if max_repeat_time > 0:
                 logger.bind(tag=TAG).info(
-                    f"语音生成成功: {original_text}，重试{5 - max_repeat_time}次"
+                    f"语音生成成功: {original_text}:{tmp_file}，重试{5 - max_repeat_time}次"
                 )
             else:
                 logger.bind(tag=TAG).error(
                     f"语音生成失败: {original_text}，请检查网络或服务是否正常"
                 )
                 from core.conversation.requests import response_error
-                response_error(self.conn, getattr(self,'current_sentence_id',None))
-            return None
-        else:
-            tmp_file = self.generate_filename()
-            try:
-                while not os.path.exists(tmp_file) and max_repeat_time > 0:
-                    if cancelled(): return None
-                    try:
-                        self._run_async_with_timeout(lambda: self.text_to_speak(text, tmp_file), timeout=self.tts_timeout)
-                        if not os.path.exists(tmp_file): max_repeat_time -= 1
-                    except Exception as e:
-                        logger.bind(tag=TAG).warning(
-                            f"语音生成失败{5 - max_repeat_time + 1}次: {original_text}，错误: {e}"
-                        )
-                        # 未执行成功，删除文件
-                        if os.path.exists(tmp_file):
-                            os.remove(tmp_file)
-                        max_repeat_time -= 1
-
-                if cancelled(): return None
-                if max_repeat_time > 0:
-                    logger.bind(tag=TAG).info(
-                        f"语音生成成功: {original_text}:{tmp_file}，重试{5 - max_repeat_time}次"
-                    )
-                else:
-                    logger.bind(tag=TAG).error(
-                        f"语音生成失败: {original_text}，请检查网络或服务是否正常"
-                    )
-                    from core.conversation.requests import response_error
-                    response_error(self.conn, getattr(self,'current_sentence_id',None))
-                    return None
-                self.tts_audio_queue.put((SentenceType.FIRST, None, original_text, getattr(self, 'current_sentence_id', None)))
-                self._process_audio_file_stream(tmp_file, callback=opus_handler)
-            except Exception as e:
-                logger.bind(tag=TAG).error(f"Failed to generate TTS file: {e}")
-                from core.conversation.requests import response_error
-                response_error(self.conn, getattr(self,'current_sentence_id',None))
+                response_error(self.conn, sentence_id)
                 return None
+            self.tts_audio_queue.put((SentenceType.FIRST, None, original_text, sentence_id))
+            self._process_audio_file_stream(tmp_file, callback=opus_handler)
+        except Exception as e:
+            logger.bind(tag=TAG).error(f"Failed to generate TTS file: {e}")
+            from core.conversation.requests import response_error
+            response_error(self.conn, sentence_id)
 
     def to_tts(self, text):
         # 保留原始文本用于日志/显示
@@ -393,10 +412,52 @@ class TTSProviderBase(ABC):
     # 这里默认是非流式的处理方式
     # 流式处理方式请在子类中重写
     def tts_text_priority_thread(self):
+        lookahead = self._uses_buffered_lookahead()
+        prepared = deque()
+        turn_generation = getattr(self.conn, "input_generation", 0)
+
+        def play_prepared(*, ready_only=False, leave=0):
+            while len(prepared) > leave:
+                sentence_id, generation, text, opus_handler, future = prepared[0]
+                if self._speech_cancelled(sentence_id, generation):
+                    prepared.popleft()
+                    future.cancel()
+                    continue
+                if not future.done():
+                    if ready_only:
+                        return
+                    concurrent.futures.wait((future,), timeout=0.05)
+                    continue
+                prepared.popleft()
+                if not future.cancelled():
+                    self._emit_buffered_segment(
+                        text, sentence_id, future.result(), opus_handler, generation=generation
+                    )
+
+        def synthesize(text, opus_handler=None):
+            sentence_id = getattr(self, "current_sentence_id", None)
+            if self._speech_cancelled(sentence_id, turn_generation):
+                return
+            if not lookahead:
+                self.to_tts_stream(text, opus_handler=opus_handler)
+                return
+            coroutine = self._prepare_buffered_segment(text, sentence_id)
+            try:
+                future = asyncio.run_coroutine_threadsafe(coroutine, self.conn.loop)
+            except RuntimeError:
+                coroutine.close()
+                raise
+            prepared.append((sentence_id, turn_generation, text, opus_handler, future))
+            # One segment of lookahead. Decode and publish in order on this thread.
+            play_prepared(leave=1)
+
         pending_message = None
         while not self.conn.stop_event.is_set():
             try:
-                message = pending_message if pending_message is not None else self.tts_text_queue.get(timeout=1)
+                play_prepared(ready_only=True)
+                message = pending_message if pending_message is not None else self.tts_text_queue.get(
+                    timeout=0.025 if prepared else 1
+                )
                 pending_message = None
                 if self.conn.client_abort:
                     logger.bind(tag=TAG).info("收到打断信息，终止TTS文本处理线程")
@@ -405,32 +466,42 @@ class TTSProviderBase(ABC):
                 if message.sentence_id != self.conn.sentence_id:
                     continue
                 if message.sentence_type == SentenceType.FIRST:
+                    play_prepared()
+                    if self._speech_cancelled(message.sentence_id):
+                        continue
+                    turn_generation = getattr(self.conn, "input_generation", 0)
                     self.current_sentence_id = message.sentence_id
-                    self.tts_stop_request = False
                     self.processed_chars = 0
                     self.tts_text_buff = []
                     self.is_first_sentence = True
                     self.tts_audio_first_sentence = True
                 elif ContentType.TEXT == message.content_type:
                     self.tts_text_buff.append(message.content_detail)
-                    # While synthesis was running the LLM may have queued more text.
-                    # Coalesce it without waiting, preserving FILE/FIRST/LAST order.
+                    # Coalesce available text without crossing a FILE, FIRST or LAST boundary.
                     pending_message = self._collect_queued_text(message.sentence_id)
-                    segment_text = self._get_segment_text()
-                    if segment_text:
-                        self.to_tts_stream(segment_text, opus_handler=self.handle_opus)
+                    while (segment_text := self._get_segment_text()) is not None:
+                        if segment_text:
+                            synthesize(segment_text, opus_handler=self.handle_opus)
                 elif ContentType.FILE == message.content_type:
-                    self._process_remaining_text_stream(opus_handler=self.handle_opus)
+                    self._process_remaining_text_stream(
+                        opus_handler=self.handle_opus, synthesize=synthesize
+                    )
+                    play_prepared()
                     tts_file = message.content_file
-                    if tts_file and os.path.exists(tts_file):
+                    if (tts_file and not self._speech_cancelled(message.sentence_id, turn_generation)
+                            and os.path.exists(tts_file)):
                         self._process_audio_file_stream(
                             tts_file, callback=self.handle_opus
                         )
                 if message.sentence_type == SentenceType.LAST:
-                    self._process_remaining_text_stream(opus_handler=self.handle_opus)
-                    self.tts_audio_queue.put(
-                        (message.sentence_type, [], message.content_detail, message.sentence_id)
+                    self._process_remaining_text_stream(
+                        opus_handler=self.handle_opus, synthesize=synthesize
                     )
+                    play_prepared()
+                    if not self._speech_cancelled(message.sentence_id, turn_generation):
+                        self.tts_audio_queue.put(
+                            (message.sentence_type, [], message.content_detail, message.sentence_id)
+                        )
 
             except queue.Empty:
                 continue
@@ -441,6 +512,9 @@ class TTSProviderBase(ABC):
                 from core.conversation.requests import response_error
                 response_error(self.conn, getattr(self,'current_sentence_id',None))
                 continue
+
+        for *_, future in prepared:
+            future.cancel()
 
     def _audio_play_priority_thread(self):
         # 需要上报的文本和音频列表
@@ -546,54 +620,43 @@ class TTSProviderBase(ABC):
             collected += len(message.content_detail or '')
         return None
 
-    def _get_segment_text(self):
-        # 合并当前全部文本并处理未分割部分
-        full_text = "".join(self.tts_text_buff)
-        current_text = full_text[self.processed_chars :]  # 从未处理的位置开始
-        last_punct_pos = -1
-
-        # 根据是否是第一句话选择不同的标点符号集合
-        punctuations_to_use = (
-            self.first_sentence_punctuations
-            if self.is_first_sentence
-            else self.punctuations
-        )
-
-        config=getattr(getattr(self,'conn',None),'config',{})
-        try:
-            minimum=max(1,min(int(config.get('tts_min_segment_chars',getattr(self,'min_segment_chars',12))),80))
-        except (TypeError,ValueError):
-            minimum=12
-        # Avoid a separate network TTS request for a tiny opening such as "好，".
-        # A short final reply is flushed by LAST, so it never waits indefinitely.
-        for pos, char in enumerate(current_text):
-            # Keep the opening responsive. Later requests use already available
-            # clauses up to 80 characters instead of paying a handshake per clause.
-            if not self.is_first_sentence and pos >= 80 and last_punct_pos != -1:
-                break
-            if char in punctuations_to_use and len(textUtils.get_string_no_punctuation_or_emoji(current_text[:pos+1])) >= minimum:
-                last_punct_pos = pos
-                if self.is_first_sentence:
-                    break
-
-        if last_punct_pos != -1:
-            segment_text_raw = current_text[: last_punct_pos + 1]
-            segment_text = textUtils.get_string_no_punctuation_or_emoji(
-                segment_text_raw
-            )
-            self.processed_chars += len(segment_text_raw)  # 更新已处理字符位置
-
-            # 如果是第一句话，在找到第一个逗号后，将标志设置为False
-            if self.is_first_sentence:
-                self.is_first_sentence = False
-
-            return segment_text
-        elif self.tts_stop_request and current_text:
-            segment_text = current_text
-            self.is_first_sentence = True  # 重置标志
-            return segment_text
-        else:
+    def _get_segment_text(self, *, flush=False):
+        current_text = "".join(self.tts_text_buff)[self.processed_chars:]
+        if not current_text:
             return None
+
+        config = getattr(self.conn, "config", {})
+        try:
+            minimum = int(config.get("tts_min_segment_chars", self.min_segment_chars))
+        except (TypeError, ValueError):
+            minimum = self.min_segment_chars
+        minimum = max(1, min(minimum, MAX_SEGMENT_CHARS))
+
+        window = current_text[:MAX_SEGMENT_CHARS]
+        if flush and len(current_text) <= MAX_SEGMENT_CHARS:
+            end = len(current_text)
+        else:
+            end = 0
+            punctuation = self.first_sentence_punctuations if self.is_first_sentence else self.punctuations
+            for pos, char in enumerate(window, 1):
+                if (char in punctuation
+                        and len(textUtils.get_string_no_punctuation_or_emoji(window[:pos])) >= minimum):
+                    end = pos
+                    if self.is_first_sentence:
+                        break
+            if not end:
+                clause_minimum = max(minimum, CLAUSE_BREAK_AFTER_CHARS)
+                end = max(window.rfind(mark, clause_minimum) for mark in "，、,\n") + 1
+            if not end:
+                if len(window) < MAX_SEGMENT_CHARS:
+                    return None
+                # Prefer a clause or word boundary when a long segment has no sentence ending.
+                end = max(window.rfind(mark, minimum) for mark in "，、, \n") + 1 or len(window)
+        self.processed_chars += end
+        segment = textUtils.get_string_no_punctuation_or_emoji(current_text[:end])
+        if segment:
+            self.is_first_sentence = False
+        return segment
 
     def _process_audio_file_stream(
         self, tts_file, callback: Callable[[Any], Any]
@@ -620,19 +683,13 @@ class TTSProviderBase(ABC):
             os.remove(tts_file)
 
     def _process_remaining_text_stream(
-        self, opus_handler: Callable[[bytes], None] = None
+        self, opus_handler: Callable[[bytes], None] = None, *, synthesize=None,
     ):
-        """处理剩余的文本并生成语音
-
-        Returns:
-            bool: 是否成功处理了文本
-        """
-        full_text = "".join(self.tts_text_buff)
-        remaining_text = full_text[self.processed_chars :]
-        if remaining_text:
-            segment_text = textUtils.get_string_no_punctuation_or_emoji(remaining_text)
+        """Flush the remaining text through the same segment size limit."""
+        synthesize = synthesize or self.to_tts_stream
+        spoken = False
+        while (segment_text := self._get_segment_text(flush=True)) is not None:
             if segment_text:
-                self.to_tts_stream(segment_text, opus_handler=opus_handler)
-                self.processed_chars += len(remaining_text)
-                return True
-        return False
+                synthesize(segment_text, opus_handler=opus_handler)
+                spoken = True
+        return spoken

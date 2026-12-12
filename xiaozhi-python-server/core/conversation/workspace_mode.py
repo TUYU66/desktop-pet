@@ -2,15 +2,17 @@
 import asyncio
 import json
 import logging
-import time
 import re
+import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from random import choice
 from uuid import uuid4
 from .growth import LOCAL_TIME
 from .study import StudyStore
 from .feedback import ServiceReceipt
-from .personality import voice_line
+from .personality import VOICE_LINES, voice_line
 
 
 LABELS = {"standard": "标准模式", "study": "专注模式", "music": "音乐模式", "chat": "闲聊模式"}
@@ -31,6 +33,9 @@ MUSIC_SCOPE_PROMPT = "现在是音乐模式。想聊天，可以说切回标准�
 STUDY_SWITCH_ACCEPT = ("好", "好的", "可以", "确定", "确定切换", "确认", "确认切换", "切吧", "是",
                        "我确定", "我确认", "好的确定", "好确定", "嗯确定")
 STUDY_SWITCH_CANCEL = ("不", "取消", "不用", "不要", "算了", "取消切换", "不用切了", "不切了")
+CHAT_TOPIC_SCENE_PREFIX = "chat.topic."
+CHAT_TOPICS = tuple(scene.removeprefix(CHAT_TOPIC_SCENE_PREFIX)
+                    for scene in VOICE_LINES if scene.startswith(CHAT_TOPIC_SCENE_PREFIX))
 
 
 def study_exit_notice(status):
@@ -47,6 +52,23 @@ class StudyExitRequired(ValueError):
 
 class ControlRejected(str):
     """Spoken feedback for a command the server could not apply."""
+
+
+class ChatTopicQueued(ServiceReceipt):
+    """The chat announcement worker owns the speech; the caller records the command receipt."""
+
+
+@dataclass(frozen=True)
+class ChatOpening:
+    title: str
+    automatic: bool
+    announce_switch: bool
+    announce_change: bool = False
+
+
+def chat_topic_signal(text):
+    text = text.strip()
+    return text[5:].strip() if text.startswith(("聊天主题：", "聊天主题:")) else None
 
 
 def current_mode(conn):
@@ -94,12 +116,36 @@ def spoken_mode(text, wake_word=""):
     return MODE_NAMES[match[1]] if match else None
 
 
+def spoken_chat_control(text):
+    phrase = text.strip().rstrip("。！!？?").strip()
+    lead = r"(?:请(?:帮我)?|帮我|我想|我们|咱们)?\s*"
+    change = r"(?:换(?:个|一个|一下)?(?:新的)?(?:聊天)?话题|更换(?:聊天)?话题|聊点别的)"
+    if re.fullmatch(
+        rf"{lead}(?:结束(?:这次|本次)?闲聊|结束(?:这个|当前|本次)?(?:聊天)?话题|(?:先)?不聊这个话题了)(?:吧|好吗)?",
+        phrase,
+    ):
+        return "end", None
+    if re.fullmatch(rf"{lead}{change}(?:吧|好吗)?", phrase):
+        return "change", None
+    match = re.fullmatch(
+        rf"{lead}(?:(?:把\s*)?(?:聊天)?话题\s*换(?:成|到|为)|"
+        rf"{change}(?:吧)?\s*[，,、：:]?\s*(?:聊聊|聊一下|聊|说说|谈谈))\s*(?P<title>.+)",
+        phrase,
+    )
+    if match:
+        return "change", match["title"].strip()
+    return None
+
+
 class WorkspaceMode:
     def __init__(self, devices, path=None):
         self.devices = devices
         self.path = path or Path(__file__).resolve().parents[2] / "data" / "workspace-mode.json"
         self.lock = asyncio.Lock()
         self.study_changed = asyncio.Event()
+        self.chat_topic_changed = asyncio.Event()
+        self.pending_chat_opening = None
+        self.pending_chat_end_revision = None
         try:
             self.state = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -109,19 +155,145 @@ class WorkspaceMode:
 
         self.store = StudyStore(self.path.with_name("growth.sqlite3"), self.state)
         self.state, _ = self.store.update(device_online=False, recover_running=True)
-        self.topic = self.store.chat_topic(self.state["revision"])
+        self.topic = self.state.get("topic")
+        self.auto_chat_topic = self.store.chat_auto_topic()
 
     def snapshot(self):
         now = time.time_ns() // 1_000_000
         deadline = self.state.get("studyResumeUntil", 0)
+        chat_deadline = self.state.get("chatResumeUntil", 0)
         return dict(self.state, serverNow=now, studyResumeUntil=deadline if deadline > now else None,
+                    chatResumeUntil=chat_deadline if chat_deadline > now else None,
+                    chatTopics=CHAT_TOPICS, autoChatTopic=self.auto_chat_topic,
                     topic=self.topic if self.state["mode"] == "chat" else None)
 
-    async def choose_topic(self, title):
+    async def set_auto_chat_topic(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("请选择是否自动发起话题")
+        async with self.lock:
+            self.auto_chat_topic = await asyncio.to_thread(self.store.chat_auto_topic, enabled)
+            if not enabled and self.pending_chat_opening and self.pending_chat_opening.automatic:
+                self.pending_chat_opening = None
+                self.chat_topic_changed.set()
+
+    async def choose_topic(self, title, *, revision=None, announce_change=False):
+        if title is not None or not announce_change:
+            title = title.strip() if isinstance(title, str) else ""
+            if not title or len(title) > 60 or len(title.splitlines()) != 1:
+                raise ValueError("请输入 1 到 60 字的单行话题。")
         async with self.lock:
             if self.state["mode"] != "chat":
                 raise ValueError("请先进入闲聊模式")
-            self.topic = await asyncio.to_thread(self.store.chat_topic, self.state["revision"], title)
+            current_revision = self.state["revision"]
+            if revision is not None and (type(revision) is not int or revision != current_revision):
+                raise ValueError("闲聊模式已变化，请重新选择")
+            current_title = self.topic["title"] if self.topic else None
+            if title is None:
+                title = choice([item for item in CHAT_TOPICS if item != current_title])
+            if title == current_title:
+                return False
+            if self.state.get("chatSince") == 0:
+                self.state, _ = await asyncio.to_thread(self.store.update, chat_action="start", initial_chat_title=title)
+                self.topic = self.state["topic"]
+            else:
+                self.topic = await asyncio.to_thread(self.store.chat_topic, current_revision, title)
+                self.state["topic"] = self.topic
+            self._queue_chat_opening(automatic=False, announce_change=announce_change)
+            return True
+
+    async def start_chat(self, input_at=None):
+        async with self.lock:
+            if self.state["mode"] == "chat" and self.state.get("chatSince") == 0:
+                self.state, _ = await asyncio.to_thread(self.store.update, chat_action="start", chat_input_at=input_at)
+
+    async def end_chat(self, revision):
+        async with self.lock:
+            if self.state["mode"] != "chat" or revision != self.state["revision"]:
+                raise ValueError("闲聊状态已变化，请刷新后重试")
+            if self.state.get("chatSince") == 0:
+                return self.pending_chat_end_revision == revision
+            self.state, _ = await asyncio.to_thread(self.store.update, chat_action="end")
+            self.topic = None
+            self.pending_chat_opening = None
+            self.pending_chat_end_revision = self.state["revision"] if self.device_online() else None
+            self.chat_topic_changed.set()
+            return True
+
+    def _queue_chat_opening(self, *, automatic, announce_change=False):
+        previous = self.pending_chat_opening
+        # A manual choice can replace the topic before the mode announcement is spoken.
+        announce_switch = automatic or (previous is not None and previous.announce_switch)
+        self.pending_chat_opening = (
+            ChatOpening(self.topic["title"], automatic, announce_switch, announce_change)
+            if self.device_online() else None
+        )
+        self.chat_topic_changed.set()
+
+    async def run_chat_announcements(self):
+        while True:
+            await self.chat_topic_changed.wait()
+            self.chat_topic_changed.clear()
+            if await self._deliver_chat_announcement():
+                try:
+                    await asyncio.wait_for(self.chat_topic_changed.wait(), 0.25)
+                except asyncio.TimeoutError:
+                    self.chat_topic_changed.set()
+
+    async def _deliver_chat_announcement(self):
+        async with self.lock:
+            pending = self.pending_chat_opening
+            announce_end = self.pending_chat_end_revision == self.state["revision"]
+            if not announce_end:
+                self.pending_chat_end_revision = None
+            if pending is None and not announce_end:
+                return False
+            if not self.device_online():
+                self.pending_chat_opening = None
+                self.pending_chat_end_revision = None
+                return False
+            for device in self.devices.values():
+                lock = getattr(device, "chat_lock", None)
+                if (self._connection_open(device) and getattr(device, "tts", None) and lock
+                        and not getattr(device, "client_is_speaking", False)
+                        and not getattr(device, "tts_finishing", False)
+                        and not getattr(device, "client_have_voice", False)
+                        and lock.acquire(blocking=False)):
+                    if announce_end:
+                        self.pending_chat_end_revision = None
+                    else:
+                        self.pending_chat_opening = None
+                    break
+            else:
+                return True
+
+        from .feedback import say
+        from .standby import begin_interaction
+        from core.utils.dialogue import Message
+        sentence = uuid4().hex
+        try:
+            if announce_end:
+                prompt = ServiceReceipt(voice_line(device, "chat.end", "好，这次闲聊就到这里。"))
+                await say(device, prompt, sentence_id=sentence, count_turn=False)
+                return False
+            title = pending.title
+            scene = CHAT_TOPIC_SCENE_PREFIX + title if title in CHAT_TOPICS else "chat.custom_topic"
+            fallback = VOICE_LINES[scene]["calm"].format(topic=title)
+            prompt = voice_line(device, scene, fallback, topic=title)
+            spoken = prompt
+            if pending.announce_switch:
+                spoken = voice_line(device, "switch.chat_auto", "已切换到闲聊模式。") + prompt
+            elif pending.announce_change:
+                spoken = voice_line(device, "chat.change", "好，换个话题。") + prompt
+            begin_interaction(device, awake=True)
+            await say(device, spoken, standby=False, sentence_id=sentence, count_turn=False)
+            device.dialogue.put(Message(role="assistant", content=prompt))
+        except Exception:
+            if getattr(device, "sentence_id", None) == sentence:
+                device.clearSpeakStatus()
+            logging.getLogger(__name__).exception("闲聊播报失败")
+        finally:
+            lock.release()
+        return False
 
     @staticmethod
     def _connection_open(conn):
@@ -152,6 +324,7 @@ class WorkspaceMode:
             )
             if self.state["revision"] != revision:
                 self.topic = None
+                self.pending_chat_opening = None
             if self._connection_open(conn):
                 self.devices[device_id] = conn
             self.study_changed.set()
@@ -249,13 +422,31 @@ class WorkspaceMode:
                     player = getattr(conn, "local_music", None)
                     if player and (player.state in ("loading", "playing") or player.preparing):
                         await player.command("pause")
-            state, session = await asyncio.to_thread(self.store.update, target=mode, device_online=self.device_online())
+            title = None
+            committed_at = datetime.now(LOCAL_TIME)
+            if (mode == "chat" and self.auto_chat_topic and
+                    int(committed_at.timestamp() * 1000) >= self.state.get("chatResumeUntil", 0)):
+                title = choice(CHAT_TOPICS)
+            state, session = await asyncio.to_thread(
+                self.store.update, target=mode, now=committed_at, device_online=self.device_online(), initial_chat_title=title,
+            )
             self.state = state
-            self.topic = None
+            self.topic = state.get("topic")
+            self.pending_chat_opening = None
+            opened_chat = mode == "chat" and bool(title) and not state["chatGaps"]
+            if opened_chat:
+                self._queue_chat_opening(automatic=True)
             self.study_changed.set()
+            from core.device.face import sync_pet_display
+            await asyncio.gather(*(sync_pet_display(device) for device in list(self.devices.values())
+                                   if self._connection_open(device)))
+            if opened_chat:
+                return state, ChatTopicQueued("闲聊话题已选定")
             scene, fallback = f"switch.{mode}", SWITCH_PROMPTS[mode]
             if mode == "study" and session["status"] == "paused":
                 scene, fallback = "study.return", STUDY_RESUME_PROMPT
+            elif mode == "chat" and state["chatGaps"]:
+                scene, fallback = "switch.chat_return", "回到闲聊模式了，接着聊吧。"
             if announce:
                 from .feedback import say
                 for device in list(self.devices.values()):
@@ -288,14 +479,29 @@ async def route_input(conn, text, *, web=False):
         greeting = wake_greeting(conn, general_default=None)
         if greeting:
             return greeting
-    if mode == "chat" and text.strip().startswith(("聊天主题：", "聊天主题:")):
-        title = text.strip()[5:].strip()
-        if not title or len(title) > 60 or len(title.splitlines()) != 1:
-            return ControlRejected("请输入 1 到 60 字的单行话题。")
-        await workspace.choose_topic(title)
-        return None
+    title = chat_topic_signal(text) if mode == "chat" else None
+    if title is not None:
+        try:
+            await workspace.choose_topic(title)
+        except ValueError as error:
+            return ControlRejected(str(error))
+        return ChatTopicQueued("闲聊话题已选定")
     from core.music.conversation import parse_mode_control, valid_study_song_offer, STUDY_SONG_ACCEPT
     phrase = without_wake_prefix(conn, text)
+    if mode == "chat" and (control := spoken_chat_control(phrase)):
+        action, title = control
+        try:
+            if action == "end":
+                if await workspace.end_chat(workspace.state["revision"]):
+                    return ChatTopicQueued("本次闲聊已结束")
+                return ServiceReceipt(voice_line(conn, "chat.already_ended", "这次闲聊已经结束了。"))
+            if await workspace.choose_topic(title, announce_change=True):
+                return ChatTopicQueued("闲聊话题已更换")
+            return ServiceReceipt(voice_line(
+                conn, "chat.same_topic", f"现在就在聊「{title}」，可以接着说。", topic=title,
+            ))
+        except ValueError as error:
+            return ControlRejected(str(error))
     reply = re.sub(r"[\s，,。！!]", "", phrase)
     song_reply = valid_study_song_offer(conn) and reply in (*STUDY_SONG_ACCEPT, *STUDY_SWITCH_CANCEL)
     if not song_reply:
@@ -313,7 +519,8 @@ async def route_input(conn, text, *, web=False):
             return ServiceReceipt(voice_line(conn, "study.exit_cancel", STUDY_EXIT_CANCEL_PROMPT))
     if target:
         try:
-            return ServiceReceipt(await workspace.switch_reply(target, confirmation=confirmation, conn=conn))
+            prompt = await workspace.switch_reply(target, confirmation=confirmation, conn=conn)
+            return prompt if isinstance(prompt, ChatTopicQueued) else ServiceReceipt(prompt)
         except StudyExitRequired as required:
             conn.study_exit_pending = (getattr(conn, "session_id", None), time.monotonic() + 60, required.confirmation)
             return str(required)
@@ -344,6 +551,12 @@ async def route_input(conn, text, *, web=False):
         return None
     if mode == "music":
         return ControlRejected(MUSIC_SCOPE_PROMPT)
+    if mode == "chat" and workspace.state.get("chatSince") == 0:
+        from .growth import user_dialogue
+        if web or user_dialogue.get():
+            reported_text, reported_at = getattr(conn, "last_reported_input", ("", None))
+            input_at = reported_at if not web and reported_text == text else None
+            await workspace.start_chat(input_at)
     if mode != "study":
         return None
 

@@ -22,7 +22,6 @@ public:
     virtual void ShowNotification(const std::string &notification, int duration_ms = 3000);
     virtual void SetPreviewImage(std::unique_ptr<LvglImage> image);
     virtual void UpdateStatusBar(bool update_all = false);
-    virtual void SetPowerSaveMode(bool on);
 
 protected:
     esp_pm_lock_handle_t pm_lock_ = nullptr;
@@ -41,6 +40,8 @@ protected:
     bool muted_ = false;
     std::string base_status_;
     std::string motion_hint_;
+    virtual const char* StandbyStatusText() const { return nullptr; }
+    void RefreshStatusText();  // Caller holds the display lock.
     // Debounce the reminder only; never debounce the actual protection flag.
     int64_t low_since_us_ = 0;
     int64_t recovered_since_us_ = 0;

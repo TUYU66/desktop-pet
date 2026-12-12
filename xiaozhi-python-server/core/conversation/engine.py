@@ -12,6 +12,7 @@ from plugins_func.register import Action, ActionResponse
 from core.providers.tts.dto.dto import ContentType, TTSMessageDTO, SentenceType
 from core.utils.util import get_system_error_response
 from core.utils import textUtils
+from core.device.face import REPLY_FACE_GUIDANCE, supports_pet_display
 from core.device.chassis_intent import (
     CHASSIS_TOOL_NAMES,
     classify_direct_chassis_request,
@@ -178,12 +179,10 @@ class ConversationEngine:
         from core.music.conversation import split_music_request
         from core.conversation.workspace_mode import current_mode, without_wake_prefix
 
-        input_mode = current_mode(self)
-        study_mode = input_mode == "study"
+        study_mode = current_mode(self) == "study"
         unrestricted = depth == 0 and not study_mode
         music_request = split_music_request(query) if unrestricted else None
         action_query = music_request[1] if music_request else query
-        reminder_followup = None
         if depth == 0:
             from core.conversation.standby import queue_exit_reply
 
@@ -198,14 +197,6 @@ class ConversationEngine:
             reminder_allowed = not study_mode or (
                 isinstance(reminder_query, str) and scoped_request(self, reminder_query)
             )
-            if input_mode in ("standard", "chat") and isinstance(reminder_query, str):
-                from core.reminders.invitation import decline_with_followup
-
-                reminder_followup = decline_with_followup(
-                    self, without_wake_prefix(self, reminder_query)
-                )
-                if reminder_followup:
-                    reminder_query = reminder_followup
             if reminder_allowed and handle_sync(self, reminder_query):
                 return True
         if study_mode:
@@ -221,7 +212,8 @@ class ConversationEngine:
             reply = voice_line(self, "study.scope", STUDY_FOCUS_PROMPT)
             wait_chat_future(
                 asyncio.run_coroutine_threadsafe(
-                    say(self, reply, sentence_id=self.sentence_id, count_turn=False), self.loop
+                    say(self, reply, sentence_id=self.sentence_id, count_turn=False),
+                    self.loop,
                 )
             )
             return True
@@ -239,7 +231,7 @@ class ConversationEngine:
             bind_sentence(self)
             self.pending_chassis_action = None
             self.latest_user_text = query if isinstance(query, str) else ""
-            self.dialogue.put(Message(role="user", content=query, lookup_text=reminder_followup))
+            self.dialogue.put(Message(role="user", content=query))
             self.tts.tts_text_queue.put(
                 TTSMessageDTO(
                     sentence_id=current_sentence_id,
@@ -465,11 +457,7 @@ class ConversationEngine:
             mode = mode_key(self)[0]
 
             # A saved-memory recall can be answered directly from the snapshot.
-            recall_answer = (
-                saved_memory_recall_answer(reminder_followup or query, memory_str)
-                if depth == 0
-                else None
-            )
+            recall_answer = saved_memory_recall_answer(query, memory_str) if depth == 0 else None
             if memory_feedback and not getattr(self.memory, "uses_memory_v2", False):
                 recall_answer = memory_feedback
 
@@ -487,11 +475,9 @@ class ConversationEngine:
                     if result["status"] == "superseded" or self.client_abort or chat_cancelled():
                         return False
                     evidence_context = reply_context(result)
-                    allow_fallback_search = bool(
-                        result.get("allow_fallback")
-                        and functions
-                        and any(tool["function"]["name"] == "web_search" for tool in functions)
-                    )
+                    allow_fallback_search = bool(result.get("allow_fallback") and functions and any(
+                        tool["function"]["name"] == "web_search" for tool in functions
+                    ))
                     if allow_fallback_search:
                         evidence_context += (
                             " 当前公开事实有明确对象、需要核实且现有资料不足时，先调用一次 web_search，再回复。"
@@ -502,14 +488,9 @@ class ConversationEngine:
                 elif searched_this_turn(self):
                     evidence_context = reply_context(self.web_search_last["result"])
                 if functions is not None:
-                    blocked_lookups = (
-                        LOOKUP_TOOL_NAMES - {"web_search"}
-                        if allow_fallback_search
-                        else LOOKUP_TOOL_NAMES
-                    )
+                    blocked_lookups = LOOKUP_TOOL_NAMES - {"web_search"} if allow_fallback_search else LOOKUP_TOOL_NAMES
                     functions = [
-                        tool
-                        for tool in functions
+                        tool for tool in functions
                         if tool["function"]["name"] not in blocked_lookups
                         and (mode != "chat" or tool["function"]["name"] != "direct_answer")
                     ] or None
@@ -517,14 +498,14 @@ class ConversationEngine:
             if recall_answer is None:
                 from core.device.context import context_for_turn
 
-                runtime_context = context_for_turn(self)
+                runtime_context = (context_for_turn(self) or "") + (
+                    "\n用户分享未来计划时，顺着当前话题接话。"
+                    "用户没有明确提出提醒请求时，不主动询问或建议设置日程提醒。"
+                )
+                if supports_pet_display(self):
+                    runtime_context = (runtime_context or "") + "\n" + REPLY_FACE_GUIDANCE
                 if evidence_context:
                     runtime_context = (runtime_context or "") + "\n" + evidence_context
-                if reminder_followup:
-                    runtime_context = (runtime_context or "") + (
-                        "\n用户已经谢绝上一轮的日程邀请，直接回应同一句里的新请求："
-                        + json.dumps(reminder_followup, ensure_ascii=False)
-                    )
                 if (
                     workspace
                     and workspace.state["mode"] == "chat"
@@ -532,9 +513,9 @@ class ConversationEngine:
                 ):
                     runtime_context = (
                         (runtime_context or "")
-                        + "\n用户选定的聊天主题："
-                        + workspace.topic["title"]
-                        + "。按当前宠物性格聊天。开场从用户选的主题切入。有能确认的细节就聊一个；对象不清楚时，顺着用户给的线索开场。后续优先接最新一句，不必每轮提问。"
+                        + "\n当前闲聊主题（仅作对话背景）："
+                        + json.dumps(workspace.topic["title"], ensure_ascii=False)
+                        + "。按当前宠物性格接住用户最新一句。有能确认的细节就聊一个，对象不清楚时顺着用户给的线索聊。不必重新开场或每轮提问。"
                     )
                 if self.client_abort:
                     return False
@@ -557,9 +538,7 @@ class ConversationEngine:
                 if allow_fallback_search:
                     from core.web_search.response import search_response_stream
 
-                    llm_responses = search_response_stream(
-                        llm_responses, lambda: self.client_abort or chat_cancelled()
-                    )
+                    llm_responses = search_response_stream(llm_responses, lambda: self.client_abort or chat_cancelled())
             else:
                 llm_responses = self.llm.response(
                     self.session_id,
@@ -578,9 +557,17 @@ class ConversationEngine:
         tool_call_flag = False
         tool_calls_list = []
         content_arguments = ""
-        emotion_flag = True
-        emotion_prefix = ""
-        emotion_default_sent = False
+        emotion_sent = False
+
+        def show_reply_emotion(text):
+            nonlocal emotion_sent
+            if emotion_sent or not text or not (prefix := text.lstrip()):
+                return
+            emotion_sent = True
+            asyncio.run_coroutine_threadsafe(
+                textUtils.get_emotion(self, prefix[0], sentence_id=current_sentence_id), self.loop,
+            )
+
         first_chunk = True
         try:
             for response in llm_responses:
@@ -608,14 +595,11 @@ class ConversationEngine:
 
                     _DA_STREAM_BUFFER = 5
                     for tc in tool_calls_list:
-                        if (
-                            not allow_fallback_search
-                            and tc["name"] == "direct_answer"
-                            and tc.get("arguments")
-                        ):
+                        if not allow_fallback_search and tc["name"] == "direct_answer" and tc.get("arguments"):
                             da_text = extract_direct_answer_response(tc["arguments"])
                             sent_len = tc.get("_da_sent", 0)
                             if da_text and len(da_text) > sent_len:
+                                show_reply_emotion(da_text)
                                 safe_end = max(sent_len, len(da_text) - _DA_STREAM_BUFFER)
                                 if safe_end > sent_len:
                                     new_part = da_text[sent_len:safe_end]
@@ -633,21 +617,9 @@ class ConversationEngine:
                 else:
                     content = response
 
-                if emotion_flag and content is not None and content.strip():
-                    if not emotion_default_sent:
-                        asyncio.run_coroutine_threadsafe(textUtils.get_emotion(self, ""), self.loop)
-                        emotion_default_sent = True
-                    emotion_prefix = (emotion_prefix + content)[:80]
-                    # Inspect a bounded prefix, so a split leading emoji is not missed.
-                    has_emotion = any(char in textUtils.EMOJI_MAP for char in emotion_prefix)
-                    if has_emotion or len(emotion_prefix) >= 80:
-                        asyncio.run_coroutine_threadsafe(
-                            textUtils.get_emotion(self, emotion_prefix), self.loop
-                        )
-                        emotion_flag = False
-
                 if content is not None and len(content) > 0:
                     if not tool_call_flag:
+                        show_reply_emotion(content)
                         response_message.append(content)
                         self.tts.tts_text_queue.put(
                             TTSMessageDTO(
@@ -709,13 +681,9 @@ class ConversationEngine:
                     self.logger.bind(tag=TAG).error(f"function call error: {content_arguments}")
 
             if not bHasError and len(tool_calls_list) > 0:
-                fallback_requested = allow_fallback_search and any(
-                    tc["name"] == "web_search" for tc in tool_calls_list
-                )
+                fallback_requested = allow_fallback_search and any(tc["name"] == "web_search" for tc in tool_calls_list)
                 if fallback_requested:
-                    tool_calls_list = [
-                        tc for tc in tool_calls_list if tc["name"] != "direct_answer"
-                    ]
+                    tool_calls_list = [tc for tc in tool_calls_list if tc["name"] != "direct_answer"]
                 direct_answer_calls = [
                     tc for tc in tool_calls_list if tc["name"] == "direct_answer"
                 ]
@@ -728,6 +696,7 @@ class ConversationEngine:
                     for tc in direct_answer_calls:
                         da_response = extract_direct_answer_response(tc.get("arguments", "{}"))
                         if da_response:
+                            show_reply_emotion(da_response)
                             sent_len = tc.get("_da_sent", 0)
                             remaining = da_response[sent_len:]
                             if remaining:
@@ -770,14 +739,8 @@ class ConversationEngine:
                 response_message.clear()
 
                 tool_results = dispatch_tool_calls(
-                    self,
-                    tool_calls_list,
-                    allow_chassis=False,
-                    blocked_tools=(
-                        LOOKUP_TOOL_NAMES - {"web_search"}
-                        if fallback_requested
-                        else LOOKUP_TOOL_NAMES
-                    ),
+                    self, tool_calls_list, allow_chassis=False,
+                    blocked_tools=LOOKUP_TOOL_NAMES - {"web_search"} if fallback_requested else LOOKUP_TOOL_NAMES,
                 )
                 if tool_results is None:
                     return False

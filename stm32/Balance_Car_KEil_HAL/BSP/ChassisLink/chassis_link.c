@@ -745,11 +745,19 @@ void ChassisLink_Poll(void)
     Chassis_TurnWatchdog();
     if (posture_sequence) {
         uint8_t result = Chassis_PostureResult(posture_standing);
-        if (posture_bluetooth == 3 && result == 1) {
+        if (posture_bluetooth == 3 && Chassis_IsSeated()) {
+            posture_bluetooth = 2;
+            result = 1;
+        } else if (posture_bluetooth == 3 && result == 1) {
             /* Let velocity feedback arrest phone motion before leaning back. */
-            if (Chassis_BeginRest() == 0) {
+            const u8 rest = Chassis_BeginRest();
+            if (rest == 0) {
                 posture_bluetooth = 2;
                 posture_standing = 0;
+                result = 0;
+            } else if (rest == 3) {
+                /* Standing feedback allows 10 degrees; entering rest requires 7.
+                 * Wait for the existing settle deadline while the angle recovers. */
                 result = 0;
             } else result = 2;
         }
@@ -893,6 +901,8 @@ void ChassisLink_Poll(void)
         static char motion[160], sensors[192], control[192], observations[192], calibration[192];
         last_diagnostic_ms = HAL_GetTick();
         Chassis_FormatState(motion, sizeof(motion));
+        send_line(motion);
+        Chassis_FormatBluetoothMovement(motion, sizeof(motion));
         send_line(motion);
         tuning_reply(0,0);
         Chassis_FormatDiagnostics(motion, sizeof(motion), sensors, sizeof(sensors));

@@ -20,9 +20,9 @@ import { modes, studyExitNotice, useModeTheme } from '../store/modeTheme';
 type BatteryState = { percent: number; millivolts: number; low: boolean };
 export default function MainLayout() {
   const { message, modal } = App.useApp();
-  const { mode, selectMode, saving, studyResumeDeadline } = useModeTheme();
+  const { mode, selectMode, saving, studyResumeDeadline, chatResumeDeadline } = useModeTheme();
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
-  const [studyResumeSeconds, setStudyResumeSeconds] = useState(0);
+  const [resumeSeconds, setResumeSeconds] = useState({ study: 0, chat: 0 });
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const user = useUserStore(s => s.user);
@@ -52,20 +52,21 @@ export default function MainLayout() {
     };
   }, []);
   useEffect(() => {
-    if (!modeMenuOpen || studyResumeDeadline === null) {
-      setStudyResumeSeconds(0);
+    if (!modeMenuOpen || (studyResumeDeadline === null && chatResumeDeadline === null)) {
+      setResumeSeconds({ study: 0, chat: 0 });
       return;
     }
     let timer: number | undefined;
     const tick = () => {
-      const remaining = studyResumeDeadline - performance.now();
-      const seconds = Math.max(0, Math.ceil(remaining / 1000));
-      setStudyResumeSeconds(seconds);
-      if (seconds > 0) timer = window.setTimeout(tick, remaining - (seconds - 1) * 1000);
+      const now = performance.now();
+      const study = Math.max(0, Math.ceil(((studyResumeDeadline ?? now) - now) / 1000));
+      const chat = Math.max(0, Math.ceil(((chatResumeDeadline ?? now) - now) / 1000));
+      setResumeSeconds(current => current.study === study && current.chat === chat ? current : { study, chat });
+      if (study || chat) timer = window.setTimeout(tick, 250);
     };
     tick();
     return () => window.clearTimeout(timer);
-  }, [modeMenuOpen, studyResumeDeadline]);
+  }, [modeMenuOpen, studyResumeDeadline, chatResumeDeadline]);
   useEffect(() => {
     let mounted = true;
     const loadBattery = async (signal: AbortSignal) => {
@@ -153,13 +154,16 @@ export default function MainLayout() {
           <Dropdown open={modeMenuOpen} onOpenChange={setModeMenuOpen} trigger={['click']} placement="bottomRight" autoFocus menu={{
             selectable: true,
             selectedKeys: [mode.value],
-            items: modes.map(item => ({
-              key: item.value,
-              label: item.label,
-              icon: <span className="mode-swatch" style={{ backgroundColor: item.accent }} />,
-              extra: item.value === mode.value ? <CheckOutlined /> : item.value === 'study' && studyResumeDeadline !== null && studyResumeSeconds > 0
-                ? <span className="mode-resume-countdown" role="timer">剩余 {studyResumeSeconds} 秒可恢复</span> : undefined,
-            })),
+            items: modes.map(item => {
+              const seconds = item.value === 'study' ? resumeSeconds.study : item.value === 'chat' ? resumeSeconds.chat : 0;
+              return {
+                key: item.value,
+                label: item.label,
+                icon: <span className="mode-swatch" style={{ backgroundColor: item.accent }} />,
+                extra: item.value === mode.value ? <CheckOutlined /> : seconds > 0
+                  ? <span className="mode-resume-countdown" role="timer">剩余 {seconds} 秒可恢复</span> : undefined,
+              };
+            }),
             onClick: async ({ key }) => {
                 setModeMenuOpen(false);
                 try {

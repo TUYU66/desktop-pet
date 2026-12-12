@@ -61,6 +61,22 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('提醒你',await respond(self.conn,'下午三点'))
         self.assertEqual(ms('2026-09-15T15:00:00'),self.commands.call_args.args[1]['triggerAt'])
         self.assertEqual('拿快递',self.commands.call_args.args[1]['title'])
+
+    async def test_sharing_a_future_plan_does_not_offer_or_create_a_reminder(self):
+        from core.reminders.conversation import handle_sync
+
+        self.conn.loop = asyncio.get_running_loop()
+        self.conn.llm = Mock()
+        self.conn.llm.response_json.return_value = {'offer': True, 'title': '看复联5'}
+        with patch('core.reminders.client.state', new_callable=AsyncMock) as state:
+            for text in ('我准备去看复联5了', '我明晚八点去看复联5', '我打算明天去超市'):
+                with self.subTest(text=text):
+                    self.assertFalse(await asyncio.to_thread(handle_sync, self.conn, text))
+                    self.assertIsNone(await respond(self.conn, text))
+        state.assert_not_awaited()
+        self.conn.llm.response_json.assert_not_called()
+        self.commands.assert_not_awaited()
+
     async def test_spoken_alarm_uses_the_reminder_receipt(self):
         self.assertIn('闹钟', await respond(self.conn, '明早七点帮我设个闹钟'))
         self.assertEqual(ms('2026-09-15T07:00:00'), self.commands.call_args.args[1]['triggerAt'])

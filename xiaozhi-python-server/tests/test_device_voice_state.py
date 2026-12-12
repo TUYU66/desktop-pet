@@ -95,7 +95,7 @@ class VoiceTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_unwoken_audio_and_old_asr_cannot_open_session(self):
         from core.handle.receiveAudioHandle import handleAudioMessage, startToChat
         conn = NS(features={'standby_connection': True}, conversation_awake=False,
-                  vad=NS(is_vad=Mock()), asr=NS(receive_audio=AsyncMock()), logger=Mock())
+                  vad=NS(is_vad=Mock()), asr=NS(receive_audio=AsyncMock()), logger=Mock(), config={})
         await handleAudioMessage(conn, b'echo')
         await startToChat(conn, '回声')
         conn.vad.is_vad.assert_not_called()

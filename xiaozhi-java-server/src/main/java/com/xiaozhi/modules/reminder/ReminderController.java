@@ -17,6 +17,7 @@ public class ReminderController {
     private final ReminderStore store;
     @org.springframework.beans.factory.annotation.Autowired private ReminderPlans plans;
     @org.springframework.beans.factory.annotation.Autowired private ReminderCreations creations;
+    @org.springframework.beans.factory.annotation.Autowired private ReminderScheduler scheduler;
     public ReminderController(ReminderStore store) { this.store=store; }
     private <T> Mono<Result<T>> run(UserEntity user,Callable<T> task) {
         if(user==null) return Mono.just(Result.error(401,"未登录"));
@@ -51,7 +52,18 @@ public class ReminderController {
         return creations.create(owner,id,device,title,null,"once",number(body,"seconds"),now);
     }
     @PostMapping("/{id}/actions") public Mono<Result<Reminder>> act(@CurrentUser UserEntity user,@PathVariable String id,@RequestBody Map<String,Object> body) {
-        return run(user,()->actionBody(user.getId(),id,body));
+        return run(user,()->{
+            String action = string(body, "action");
+            boolean resolvesPlayback = Set.of("confirm", "snooze", "cancel").contains(action);
+            Reminder before = scheduler != null && resolvesPlayback ? store.get(user.getId(), id) : null;
+            Reminder saved = actionBody(user.getId(), id, body);
+            if (before != null && before.version() == number(body, "version")
+                    && before.attemptId() != null && saved.attemptId() == null
+                    && saved.version() > before.version()) {
+                scheduler.notifyResolved(before, action);
+            }
+            return saved;
+        });
     }
     @DeleteMapping("/{id}") public Mono<Result<String>> deleteHistory(@CurrentUser UserEntity user,@PathVariable String id,@RequestParam long version) {
         return run(user,()->{ store.deleteHistory(user.getId(),id,version,System.currentTimeMillis()); return "记录已删除"; });

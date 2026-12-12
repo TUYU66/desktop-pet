@@ -76,13 +76,18 @@ int main(){
     def test_boot_recovery_beacon_requires_valid_fields_and_expires(self):
         source = (BOARD / 'stm32_link_receive.cc').read_text(encoding='utf-8')
         start = source.index('void Stm32Link::ProcessLine(')
-        branch = source[start:source.index('    if (strncmp(line, "POSE,", 5)', start)] + '}\n'
+        branch = source[start:source.index('    if (strncmp(line, "POSE,", 5)', start)]
+        start = source.index('    if (strncmp(line, "DIAG,BTMOVE,", 12)')
+        branch += source[start:source.index('    if (strncmp(line, "DIAG,", 5)', start)] + '}\n'
         source = (BOARD / 'stm32_link_protocol.cc').read_text(encoding='utf-8')
         start = source.index('bool ParseFields(')
         parser = source[start:source.index('\n}\n', start) + 2]
         source = (BOARD / 'stm32_link_ota.cc').read_text(encoding='utf-8')
         start = source.index('int Stm32Link::BootRecoveryState() const')
         freshness = source[start:source.index('\n}\n', start) + 2]
+        source = (BOARD / 'stm32_link.cc').read_text(encoding='utf-8')
+        start = source.index('std::string Stm32Link::GetBluetoothMovementJson() const')
+        movement = source[start:source.index('\n}\n', start) + 2]
         self.run_cpp(r'''
 #include <cassert>
 #include <cstdint>
@@ -90,6 +95,7 @@ int main(){
 #include <cstring>
 #include <atomic>
 #include <mutex>
+#include <string>
 #include <cerrno>
 using TickType_t=unsigned;
 unsigned now=1000;
@@ -100,29 +106,44 @@ struct Stm32Link {
     std::atomic<int> boot_recovery_state_{-1};
     std::atomic<unsigned> boot_recovery_tick_{0};
     bool status_valid_=true,posture_seen_=true,motion_seen_=true;
+    unsigned bluetooth_movement_tick_=0, bluetooth_uptime_ms_=0, bluetooth_movement_ms_=0;
+    bool bluetooth_movement_seen_=false;
+    std::atomic<bool> ota_exclusive_{false};
     unsigned frames=0;
-    std::mutex motion_mutex_;
+    mutable std::mutex motion_mutex_;
     void MarkFrame(){frames++;}
     void ProcessLine(const char*);
     int BootRecoveryState() const;
+    std::string GetBluetoothMovementJson() const;
 };
 BRANCH
 FRESHNESS
+MOVEMENT
 int main(){
     Stm32Link link;
     assert(link.BootRecoveryState()==-1);
+    link.ProcessLine("DIAG,BTMOVE,1,1000,100");
+    assert(link.GetBluetoothMovementJson()=="{\"uptimeMs\":1000,\"movementMs\":100}");
+    link.ProcessLine("DIAG,BTMOVE,2,1000,100");
+    link.ProcessLine("DIAG,BTMOVE,1,1000,-1");
+    link.ProcessLine("DIAG,BTMOVE,1,4294967296,0");
+    assert(link.frames==1);
+    now+=1501;assert(link.GetBluetoothMovementJson().empty());
+    link.ProcessLine("DIAG,BTMOVE,1,2501,500");
+    assert(!link.GetBluetoothMovementJson().empty());
     link.ProcessLine("BOOT_STATE,3,4,1");
-    assert(link.BootRecoveryState()==4 && link.frames==1);
+    assert(link.BootRecoveryState()==4 && link.frames==3);
     assert(!link.status_valid_&&!link.posture_seen_&&!link.motion_seen_);
+    assert(link.GetBluetoothMovementJson().empty());
     link.ProcessLine("BOOT_STATE,3,4,0");
     link.ProcessLine("BOOT_STATE,3,5,1");
     link.ProcessLine("BOOT_STATE,2,4,1");
     link.ProcessLine("BOOT_STATE,3,4,4294967296");
-    assert(link.frames==1);
+    assert(link.frames==3);
     now+=2501;assert(link.BootRecoveryState()==-1);
     link.ProcessLine("BOOT_STATE,3,0,0");assert(link.BootRecoveryState()==0);
 }
-'''.replace('PARSER', parser).replace('BRANCH', branch).replace('FRESHNESS', freshness))
+'''.replace('PARSER', parser).replace('BRANCH', branch).replace('FRESHNESS', freshness).replace('MOVEMENT', movement))
 
     def test_runtime_diagnostics_validate_units_and_counter_ranges(self):
         source = (BOARD / 'stm32_link_receive.cc').read_text(encoding='utf-8')

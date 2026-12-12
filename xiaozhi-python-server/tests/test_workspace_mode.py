@@ -2,12 +2,15 @@ import asyncio
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+from core.conversation.growth import LOCAL_TIME
 from core.conversation.workspace_mode import (
-    MUSIC_SCOPE_PROMPT, STUDY_FOCUS_PROMPT, STUDY_WAKE_PROMPT, WorkspaceMode, route_input, spoken_mode,
+    CHAT_TOPICS, ChatTopicQueued, MUSIC_SCOPE_PROMPT, STUDY_FOCUS_PROMPT, STUDY_WAKE_PROMPT,
+    WorkspaceMode, route_input, spoken_mode,
 )
 
 
@@ -28,25 +31,210 @@ class WorkspaceModeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(await route_input(self.conn, phrase))
             self.assertEqual(self.workspace.state["mode"], expected)
         restored = WorkspaceMode({}, self.path)
-        self.assertEqual(restored.state, {"mode": "standard", "revision": 4})
+        self.assertEqual((restored.state["mode"], restored.state["revision"]), ("standard", 4))
+        self.assertIsNotNone(restored.snapshot()["chatResumeUntil"])
         self.assertIsNone(spoken_mode("不要切到音乐模式"))
         self.assertIsNone(spoken_mode("如何切到工作模式？"))
         self.assertEqual(spoken_mode("切到学习／工作模式"), "study")
         self.assertEqual(spoken_mode("小兰，切到工作模式", "小兰"), "study")
         self.assertEqual(spoken_mode("小兰，切回到专注模式", "小兰"), "study")
 
-    async def test_topic_is_scoped_to_current_chat(self):
+    async def test_topic_and_chat_history_ranges_are_restored_within_sixty_seconds(self):
+        start = datetime.now(LOCAL_TIME)
+        with patch("core.conversation.workspace_mode.datetime", wraps=datetime) as clock:
+            clock.now.return_value = start
+            await self.workspace.select("chat")
+            self.assertIsNone(await route_input(self.conn, "你好"))
+            self.assertIsInstance(await route_input(self.conn, "聊天主题：旅行"), ChatTopicQueued)
+            initial = self.workspace.topic
+            self.assertEqual(WorkspaceMode({}, self.path).topic, initial)
+            await route_input(self.conn, "聊天主题：美食")
+            self.assertEqual(self.workspace.topic["since"], initial["since"])
+            chat_since = self.workspace.state["chatSince"]
+
+            clock.now.return_value = start + timedelta(seconds=5)
+            await self.workspace.select("standard")
+            self.assertEqual(self.workspace.state["chatResumeUntil"], chat_since + 65_000)
+            clock.now.return_value = start + timedelta(seconds=15)
+            await self.workspace.select("music")
+            self.assertEqual(self.workspace.state["chatResumeUntil"], chat_since + 65_000)
+            clock.now.return_value = start + timedelta(seconds=25)
+            self.assertEqual(await route_input(self.conn, "切回闲聊模式"), "回到闲聊模式了，接着聊吧。")
+            self.assertEqual(self.workspace.state["chatSince"], chat_since)
+            self.assertEqual(self.workspace.state["chatGaps"], [[chat_since + 5_000, chat_since + 25_000]])
+            self.assertEqual(self.workspace.topic["title"], "美食")
+            self.assertEqual(self.workspace.topic["revision"], self.workspace.state["revision"])
+            self.assertIsNone(self.workspace.snapshot()["chatResumeUntil"])
+
+            await self.workspace.select("standard")
+            clock.now.return_value += timedelta(seconds=60)
+            await self.workspace.select("chat")
+            self.assertGreater(self.workspace.state["chatSince"], chat_since)
+            self.assertEqual(self.workspace.state["chatGaps"], [])
+            self.assertIsNone(self.workspace.topic)
+
+    async def test_auto_topic_runs_once_per_entry_and_persists_the_preference(self):
+        self.conn.tts = object()
+        self.conn.chat_lock = Lock()
+        self.conn.dialogue = Mock()
+        self.conn.client_is_speaking = False
+        self.assertFalse(self.workspace.snapshot()["autoChatTopic"])
         await self.workspace.select("chat")
-        self.assertIsNone(await route_input(self.conn, "你好"))
-        self.assertIsNone(await route_input(self.conn, "聊天主题：旅行"))
-        initial = self.workspace.topic
-        self.assertEqual(initial["title"], "旅行")
-        self.assertEqual(WorkspaceMode({}, self.path).topic, initial)
-        await route_input(self.conn, "聊天主题：美食")
-        self.assertEqual(self.workspace.topic["since"], initial["since"])
-        await self.workspace.select("standard")
-        await self.workspace.select("chat")
+        await self.workspace.set_auto_chat_topic(True)
         self.assertIsNone(self.workspace.topic)
+        await self.workspace.select("standard")
+
+        with patch("core.conversation.workspace_mode.choice", return_value="旅行见闻") as select, patch(
+            "core.conversation.feedback.say", new_callable=AsyncMock,
+        ) as say, patch("core.conversation.workspace_mode.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.now(LOCAL_TIME) + timedelta(seconds=60)
+            reply = await route_input(self.conn, "切换到闲聊模式")
+            self.assertIsInstance(reply, ChatTopicQueued)
+            self.assertEqual(self.workspace.snapshot()["topic"]["title"], "旅行见闻")
+            await self.workspace.select("chat", announce=True)
+            select.assert_called_once_with(CHAT_TOPICS)
+            await self.workspace._deliver_chat_announcement()
+            await self.workspace._deliver_chat_announcement()
+            say.assert_awaited_once()
+            self.assertEqual("已切换到闲聊模式。聊聊旅行。你想起的第一个地方是哪里？", say.await_args.args[1])
+            self.assertFalse(say.await_args.kwargs["count_turn"])
+            self.assertFalse(say.await_args.kwargs["standby"])
+            self.assertTrue(self.conn.conversation_awake)
+            self.conn.dialogue.put.assert_called_once()
+
+            await self.workspace.select("standard")
+            self.assertEqual(await route_input(self.conn, "切回闲聊模式"), "回到闲聊模式了，接着聊吧。")
+            self.assertIsNone(self.workspace.pending_chat_opening)
+            select.assert_called_once_with(CHAT_TOPICS)
+            await self.workspace.select("standard")
+            await self.workspace.select("chat", announce=True)
+            self.assertEqual(2, say.await_count)
+            self.assertEqual("回到闲聊模式了，接着聊吧。", say.await_args.args[1])
+            self.assertFalse(await self.workspace._deliver_chat_announcement())
+            self.assertEqual(2, say.await_count)
+            select.assert_called_once_with(CHAT_TOPICS)
+            await self.workspace.select("standard")
+            clock.now.return_value += timedelta(seconds=60)
+            self.conn.config.update(activeRole="pet", roles=[{"id": "pet", "style": "lively"}])
+            await self.workspace.select("chat", announce=True)
+            await self.workspace._deliver_chat_announcement()
+            self.assertEqual(3, say.await_count)
+            self.assertEqual("切到闲聊模式啦。旅行呀！有没有个地方，你一想起来就想再去一次？", say.await_args.args[1])
+
+        restored = WorkspaceMode({}, self.path)
+        self.assertTrue(restored.snapshot()["autoChatTopic"])
+        self.assertEqual(restored.topic, self.workspace.topic)
+        self.assertIsNone(restored.pending_chat_opening)
+
+    async def test_ending_chat_waits_for_current_speech_then_announces_once(self):
+        import json
+        from queue import Queue
+        from core.conversation.feedback import ServiceReceipt
+        from core.transport.http_server import SimpleHttpServer
+
+        self.conn.tts = SimpleNamespace(tts_text_queue=Queue())
+        self.conn.chat_lock = Lock()
+        self.conn.client_is_speaking = True
+        self.conn.session_id = "pet-chat"
+        self.conn.websocket = SimpleNamespace(send=AsyncMock())
+        await self.workspace.set_auto_chat_topic(True)
+        await self.workspace.select("chat")
+        revision = self.workspace.state["revision"]
+        self.assertIsNotNone(self.workspace.topic)
+        self.assertIsNotNone(self.workspace.pending_chat_opening)
+        http = SimpleNamespace(ws_server=self.conn.server)
+        request = SimpleNamespace(json=AsyncMock(return_value={"endChat": True, "revision": revision}))
+        response = await SimpleHttpServer.chat_topic(http, request)
+        self.assertEqual(response.status, 200)
+        state = json.loads(response.body)["data"]
+        self.assertEqual((state["mode"], state["chatSince"], state["topic"]), ("chat", 0, None))
+        self.assertTrue(state["autoChatTopic"])
+        self.assertIsNone(self.workspace.pending_chat_opening)
+        self.assertTrue(await self.workspace._deliver_chat_announcement())
+        self.conn.websocket.send.assert_not_awaited()
+        self.conn.client_is_speaking = False
+        self.assertFalse(await self.workspace._deliver_chat_announcement())
+        self.assertFalse(await self.workspace._deliver_chat_announcement())
+        self.conn.websocket.send.assert_awaited_once()
+        self.assertEqual(self.conn.tts.tts_text_queue.qsize(), 3)
+        speech = self.conn.tts.tts_text_queue.get_nowait()
+        receipt = self.conn.tts.tts_text_queue.get_nowait()
+        self.assertEqual(speech.sentence_id, receipt.sentence_id)
+        self.assertEqual(receipt.content_detail, "好，这次闲聊就到这里。")
+        self.assertIsInstance(receipt.content_detail, ServiceReceipt)
+        self.assertIn(receipt.sentence_id, self.conn.service_sentences)
+        self.assertEqual(WorkspaceMode({}, self.path).state["chatSince"], 0)
+
+        with self.assertRaisesRegex(ValueError, "闲聊状态已变化"):
+            await self.workspace.end_chat(revision)
+        await self.workspace.select("standard")
+        self.assertIsNone(self.workspace.snapshot()["chatResumeUntil"])
+        await self.workspace.select("chat")
+        self.assertIsNotNone(self.workspace.pending_chat_opening)
+
+    async def test_new_input_or_topic_can_start_another_chat_without_switching_modes(self):
+        await self.workspace.select("chat")
+        await self.workspace.end_chat(self.workspace.state["revision"])
+        ended_revision = self.workspace.state["revision"]
+
+        self.assertIsNone(await route_input(self.conn, "你好", web=True))
+        self.assertEqual(self.workspace.state["mode"], "chat")
+        self.assertGreater(self.workspace.state["chatSince"], 0)
+        self.assertGreater(self.workspace.state["revision"], ended_revision)
+        self.assertIsNone(self.workspace.pending_chat_opening)
+        self.assertFalse(await self.workspace._deliver_chat_announcement())
+        self.assertIsNone(self.workspace.pending_chat_end_revision)
+
+        await self.workspace.end_chat(self.workspace.state["revision"])
+        await self.workspace.choose_topic("音乐分享", revision=self.workspace.state["revision"])
+        self.assertEqual(self.workspace.topic["title"], "音乐分享")
+        self.assertGreater(self.workspace.state["chatSince"], 0)
+        self.assertFalse(self.workspace.pending_chat_opening.automatic)
+
+    async def test_topic_controls_ignore_negation_quotes_and_other_modes(self):
+        self.assertIsNone(await route_input(self.conn, "换个话题"))
+        self.assertEqual(self.workspace.state["mode"], "standard")
+        await self.workspace.select("chat")
+        await self.workspace.choose_topic("电影与书")
+        revision = self.workspace.state["revision"]
+        for text in ("不要换个话题", "他说“结束闲聊”", "怎么换个话题？", "换个话题是什么意思？"):
+            with self.subTest(text=text):
+                self.assertIsNone(await route_input(self.conn, text))
+                self.assertEqual(self.workspace.topic["title"], "电影与书")
+                self.assertEqual(self.workspace.state["revision"], revision)
+
+    async def test_manual_topic_replaces_pending_automatic_opening_while_device_busy(self):
+        self.conn.tts = object()
+        self.conn.chat_lock = Lock()
+        self.conn.dialogue = Mock()
+        self.conn.client_is_speaking = True
+        await self.workspace.set_auto_chat_topic(True)
+        await self.workspace.select("chat")
+        revision = self.workspace.state["revision"]
+
+        with patch("core.conversation.feedback.say", new_callable=AsyncMock) as say:
+            self.assertTrue(await self.workspace._deliver_chat_announcement())
+            await self.workspace.choose_topic("电影与书", revision=revision)
+            await self.workspace.choose_topic("阳台种花", revision=revision)
+            with self.assertRaises(ValueError):
+                await self.workspace.choose_topic("旧页面的话题", revision=revision - 1)
+            say.assert_not_awaited()
+
+            self.conn.client_is_speaking = False
+            self.assertFalse(await self.workspace._deliver_chat_announcement())
+            say.assert_awaited_once()
+            self.assertEqual("已切换到闲聊模式。那就聊「阳台种花」。你想从哪里说起？", say.await_args.args[1])
+            self.assertTrue(self.workspace.snapshot()["autoChatTopic"])
+
+            await self.workspace.choose_topic("音乐分享", revision=revision)
+            self.assertFalse(await self.workspace._deliver_chat_announcement())
+            self.assertEqual(2, say.await_count)
+            self.assertEqual("最近有没有一首歌，你听完还想再听一遍？", say.await_args.args[1])
+
+            await self.workspace.choose_topic("美食发现", revision=revision)
+            await self.workspace.select("standard")
+            self.assertFalse(await self.workspace._deliver_chat_announcement())
+            self.assertEqual(2, say.await_count)
 
     async def test_only_new_boot_resets_mode_and_focus_session(self):
         boot = "abcdef1234567890"
